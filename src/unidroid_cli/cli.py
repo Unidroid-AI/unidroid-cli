@@ -1,0 +1,538 @@
+"""udcli - the Unidroid command line."""
+
+from __future__ import annotations
+
+import json
+import os
+import secrets
+import shlex
+import shutil
+import subprocess
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Optional
+
+import typer
+from rich.console import Console
+from rich.table import Table
+
+from . import __version__, bench, checks, config, hfrepo, protocol, wallet
+from .http import Api, ApiError
+
+console = Console()
+err = Console(stderr=True)
+
+app = typer.Typer(help="Unidroid: robotics model challenges on Bittensor.", no_args_is_help=True,
+                  pretty_exceptions_enable=False)
+account_app = typer.Typer(help="Balance, ledger, coldkey and API keys.", no_args_is_help=True)
+keys_app = typer.Typer(help="Manage API keys.", no_args_is_help=True)
+hf_app = typer.Typer(help="Hugging Face read token used by the platform and validators.", no_args_is_help=True)
+challenge_app = typer.Typer(help="Browse challenges and leaderboards.", no_args_is_help=True)
+bench_app = typer.Typer(help="BenchHub: download, upload and cache benchmark bundles.", no_args_is_help=True)
+cache_app = typer.Typer(help="Local BenchHub cache.", no_args_is_help=True)
+eval_app = typer.Typer(help="Evaluate a model locally with a challenge's evaluator image.", no_args_is_help=True)
+app.add_typer(account_app, name="account")
+account_app.add_typer(keys_app, name="api-keys")
+app.add_typer(hf_app, name="hf")
+app.add_typer(challenge_app, name="challenge")
+app.add_typer(bench_app, name="bench")
+bench_app.add_typer(cache_app, name="cache")
+app.add_typer(eval_app, name="eval")
+
+STATE: dict = {"api_url": None, "api_key": None}
+TAO = 1_000_000_000
+
+
+def api(require_key: bool = True) -> Api:
+    return Api(STATE["api_url"], STATE["api_key"], require_key=require_key)
+
+
+def tao(rao: int) -> str:
+    return f"{rao / TAO:.4f} TAO"
+
+
+def local_time(iso: str | None) -> str:
+    if not iso:
+        return "-"
+    return datetime.fromisoformat(iso.replace("Z", "+00:00")).astimezone().strftime("%Y-%m-%d %H:%M %Z")
+
+
+def emit_json(data) -> None:
+    console.print_json(json.dumps(data))
+
+
+@app.callback()
+def _global(
+    api_url: Optional[str] = typer.Option(None, "--api-url", envvar="UNIDROID_API_URL", help="Override the API URL."),
+    api_key: Optional[str] = typer.Option(None, "--api-key", envvar="UNIDROID_API_KEY", help="Override the API key."),
+) -> None:
+    STATE["api_url"], STATE["api_key"] = api_url, api_key
+
+
+@app.command()
+def version() -> None:
+    """Show the udcli version."""
+    console.print(f"udcli {__version__}")
+
+
+@app.command()
+def login(key: Optional[str] = typer.Option(None, "--key", help="API key (unidroid_...); prompted if omitted.")) -> None:
+    """Store an API key created at unidroid.ai/account/api-keys."""
+    key = key or STATE["api_key"] or typer.prompt("API key", hide_input=True)
+    if not key.startswith("unidroid_"):
+        raise ApiError(400, "API keys start with 'unidroid_'")
+    me = Api(STATE["api_url"], key).get("/v1/auth/me")
+    data = {"api_key": key}
+    if STATE["api_url"]:
+        data["api_url"] = STATE["api_url"]
+    path = config.save_credentials(data)
+    console.print(f"[green]Logged in[/green] as {me['email']} ({me['role']}); scopes {', '.join(me['scopes'])}. "
+                  f"Saved to {path}")
+
+
+@app.command()
+def logout() -> None:
+    """Forget stored credentials."""
+    config.clear_credentials()
+    console.print("Logged out.")
+
+
+@app.command()
+def whoami() -> None:
+    """Show the authenticated account."""
+    me = api().get("/v1/auth/me")
+    console.print(f"{me['email']}  role={me['role']}  scopes={','.join(me['scopes'])}")
+    if me.get("hotkeys"):
+        console.print(f"validator hotkeys: {', '.join(me['hotkeys'])}")
+
+
+# ------------------------------------------------------------------ account
+
+@account_app.command("balance")
+def account_balance() -> None:
+    """Platform balance used for submission fees."""
+    data = api().get("/v1/account/balance")
+    platform = api(require_key=False).get("/v1/platform")
+    console.print(f"Balance: [bold]{tao(data['balance_rao'])}[/bold]")
+    if platform.get("platform_address"):
+        console.print(f"Deposit by transferring TAO from a registered coldkey to {platform['platform_address']}")
+
+
+@account_app.command("ledger")
+def account_ledger(as_json: bool = typer.Option(False, "--json")) -> None:
+    """Deposits, fees and refunds."""
+    rows = api().get("/v1/account/ledger")
+    if as_json:
+        return emit_json(rows)
+    table = Table("time", "kind", "amount", "note")
+    for r in rows:
+        table.add_row(local_time(r["created_at"]), r["kind"], tao(r["amount_rao"]), r["note"])
+    console.print(table)
+
+
+@account_app.command("register-coldkey")
+def register_coldkey(
+    wallet_name: str = typer.Option(..., "--wallet", help="Bittensor wallet name."),
+    wallet_path: Optional[str] = typer.Option(None, "--wallet-path"),
+) -> None:
+    """Prove ownership of a coldkey (signs a one-time nonce) so its transfers credit your balance."""
+    client = api()
+    signer = wallet.coldkey_signer(wallet_name, wallet_path)
+    nonce = client.get("/v1/account/coldkey/nonce")
+    msg = protocol.coldkey_message(user_id=nonce["user_id"], coldkey=signer.ss58, nonce=nonce["nonce"])
+    client.post("/v1/account/coldkeys", json={"coldkey": signer.ss58, "nonce": nonce["nonce"],
+                                              "signature": signer.sign(msg)})
+    console.print(f"[green]Coldkey {signer.ss58} registered.[/green]")
+
+
+@keys_app.command("list")
+def keys_list() -> None:
+    table = Table("id", "name", "prefix", "scopes", "created", "expires", "revoked")
+    for k in api().get("/v1/account/api-keys"):
+        table.add_row(str(k["id"]), k["name"], k["prefix"] + "...", ",".join(k["scopes"]),
+                      local_time(k["created_at"]), local_time(k["expires_at"]), "yes" if k["revoked"] else "")
+    console.print(table)
+
+
+@keys_app.command("create")
+def keys_create(name: str = typer.Option(...), scope: list[str] = typer.Option(["full"], help="full|challenge|validator"),
+                expires_in_days: Optional[int] = typer.Option(None)) -> None:
+    key = api().post("/v1/account/api-keys", json={"name": name, "scopes": scope, "expires_in_days": expires_in_days})
+    console.print(f"[green]Created[/green] {key['name']} ({','.join(key['scopes'])}):\n{key['key']}\n"
+                  "[yellow]Store it now; it cannot be shown again.[/yellow]")
+
+
+@keys_app.command("revoke")
+def keys_revoke(key_id: int) -> None:
+    api().delete(f"/v1/account/api-keys/{key_id}")
+    console.print(f"Revoked API key {key_id}.")
+
+
+# ------------------------------------------------------------------ Hugging Face
+
+@hf_app.command("set-token")
+def hf_set_token(token: Optional[str] = typer.Option(None, "--token", help="Prompted (hidden) if omitted.")) -> None:
+    """Save a Hugging Face read token. Use a fine-grained, read-only token scoped to your submitted repos:
+    it is passed to validators so they can download your model at the pinned commit."""
+    token = token or typer.prompt("Hugging Face read token", hide_input=True)
+    data = api().put("/v1/account/hf-token", json={"token": token})
+    console.print(f"[green]Saved[/green] token for Hugging Face user {data['hf_username']}.")
+
+
+@hf_app.command("status")
+def hf_status() -> None:
+    data = api().get("/v1/account/hf-token")
+    if data["set"]:
+        console.print(f"Token set for {data['hf_username']} (updated {local_time(data['updated_at'])}).")
+    else:
+        console.print("No token saved (only public repos can be submitted).")
+
+
+@hf_app.command("remove")
+def hf_remove() -> None:
+    api().delete("/v1/account/hf-token")
+    console.print("Hugging Face token removed.")
+
+
+# ------------------------------------------------------------------ challenges
+
+def pick_challenge(client: Api, challenge_id: str | None) -> dict:
+    if challenge_id:
+        return client.get(f"/v1/challenges/{challenge_id}")
+    open_ = [c for c in client.get("/v1/challenges", params={"status": "active"}) if c["accepting_submissions"]]
+    if len(open_) == 1:
+        return client.get(f"/v1/challenges/{open_[0]['id']}")
+    ids = ", ".join(c["id"] for c in open_) or "none"
+    raise ApiError(400, f"pass --challenge (challenges accepting submissions: {ids})")
+
+
+@challenge_app.command("list")
+def challenge_list(all_: bool = typer.Option(False, "--all", help="Include upcoming and finished."),
+                   as_json: bool = typer.Option(False, "--json")) -> None:
+    rows = api(require_key=False).get("/v1/challenges", params=None if all_ else {"status": "active"})
+    if as_json:
+        return emit_json(rows)
+    table = Table("id", "name", "model family", "period", "uploads close", "fee")
+    for c in rows:
+        table.add_row(c["id"], c["name"], c["model_family"], c["current_period"], local_time(c["eval_start"]),
+                      tao(c["fee_rao"]))
+    console.print(table)
+
+
+@challenge_app.command("show")
+def challenge_show(challenge_id: str, as_json: bool = typer.Option(False, "--json")) -> None:
+    c = api(require_key=False).get(f"/v1/challenges/{challenge_id}")
+    if as_json:
+        return emit_json(c)
+    console.print(f"[bold]{c['name']}[/bold] ({c['id']}) - {c['model_family']} - period: {c['current_period']}")
+    for f in ("contest_start", "submit_start", "eval_start", "review_start", "reward_start", "reward_end"):
+        console.print(f"  {f:<14} {local_time(c[f])}")
+    console.print(f"  fee           {tao(c['fee_rao'])} per upload; podium split {c['podium_split']}")
+    console.print(f"  evaluator     {c['evaluator_image']}")
+    for b in c.get("benchmarks", []):
+        console.print(f"  benchmark     [{b['phase']}] {b['benchmark_id']}@{b['version']} - {b['access']['rule']}")
+
+
+@challenge_app.command("leaderboard")
+def challenge_leaderboard(challenge_id: str, phase: Optional[str] = typer.Option(None, help="public|private"),
+                          as_json: bool = typer.Option(False, "--json")) -> None:
+    data = api(require_key=False).get(f"/v1/challenges/{challenge_id}/leaderboard",
+                                      params={"phase": phase} if phase else None)
+    if as_json:
+        return emit_json(data)
+    table = Table("rank", "hotkey", "repo", "score", "validators", "submitted", title=f"{data['phase']} leaderboard")
+    for r in data["rows"]:
+        table.add_row(str(r["rank"]), r["hotkey"][:12] + "...", f"{r['hf_repo']}@{r['commit_sha'][:8]}",
+                      f"{r['score']:.4f}", str(r["validators"]), local_time(r["submitted_at"]))
+    console.print(table)
+
+
+# ------------------------------------------------------------------ check / submit
+
+def _remote_problems(snapshot: hfrepo.RepoSnapshot, rules: dict, token: str | None) -> list[str]:
+    cfg = None
+    if rules.get("config_required_keys"):
+        cfg = hfrepo.read_json_file(snapshot.repo, snapshot.commit_sha, rules.get("config_file", "config.json"), token)
+    return checks.check([(f.path, f.size) for f in snapshot.files], rules, cfg)
+
+
+def _report(problems: list[str]) -> None:
+    if problems:
+        for p in problems:
+            err.print(f"[red]x[/red] {p}")
+        raise typer.Exit(1)
+    console.print("[green]All checks passed.[/green]")
+
+
+@app.command("check")
+def check_cmd(
+    challenge: Optional[str] = typer.Option(None, "--challenge"),
+    path: Optional[Path] = typer.Option(None, "--path", help="Check a local model folder."),
+    hf_repo: Optional[str] = typer.Option(None, "--hf-repo", help="Check a Hugging Face repo."),
+    revision: str = typer.Option("main", "--revision"),
+    hf_token: Optional[str] = typer.Option(None, "--hf-token", envvar="HF_TOKEN"),
+) -> None:
+    """Check required files, config schema and size against the challenge rules."""
+    ch = pick_challenge(api(require_key=False), challenge)
+    rules = ch.get("submission_rules") or {}
+    if path:
+        _report(checks.check(checks.local_files(path), rules, checks.local_config(path, rules)))
+    elif hf_repo:
+        token = hfrepo.local_token(hf_token)
+        snap = hfrepo.resolve(hf_repo, revision, token)
+        console.print(f"{hf_repo}@{revision} -> commit {snap.commit_sha} ({len(snap.files)} files, "
+                      f"{snap.total_bytes / 1e9:.2f} GB), manifest {snap.manifest_hash}")
+        _report(_remote_problems(snap, rules, token))
+    else:
+        raise ApiError(400, "pass --path or --hf-repo")
+
+
+@app.command()
+def submit(
+    hf_repo: str = typer.Option(..., "--hf-repo", help="owner/name on Hugging Face."),
+    revision: str = typer.Option("main", "--revision", help="Branch, tag or commit; pinned to a commit SHA."),
+    challenge: Optional[str] = typer.Option(None, "--challenge"),
+    wallet_name: str = typer.Option("miner", "--wallet-name"),
+    wallet_hotkey: str = typer.Option("default", "--wallet-hotkey"),
+    wallet_path: Optional[str] = typer.Option(None, "--wallet-path"),
+    hf_token: Optional[str] = typer.Option(None, "--hf-token", envvar="HF_TOKEN",
+                                           help="Local token to read the repo (defaults to `hf auth login`)."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Accept the publication terms without prompting."),
+) -> None:
+    """Submit a Hugging Face model (pinned commit) signed with your hotkey."""
+    client = api()
+    ch = pick_challenge(client, challenge)
+    if not ch["accepting_submissions"]:
+        raise ApiError(409, f"{ch['id']} is in its {ch['current_period']} period; uploads are closed")
+    token = hfrepo.local_token(hf_token)
+    snap = hfrepo.resolve(hf_repo, revision, token)
+    console.print(f"Pinned {hf_repo}@{revision} -> commit [bold]{snap.commit_sha}[/bold] "
+                  f"({len(snap.files)} files, {snap.total_bytes / 1e9:.2f} GB)")
+    _report(_remote_problems(snap, ch.get("submission_rules") or {}, token))
+
+    terms = client.get("/v1/platform")["terms"]
+    console.print(f"\n[bold]Publication terms[/bold] ({terms['id']}):\n{terms['text']}\n")
+    if not yes and not typer.confirm("Accept the terms and submit?"):
+        raise typer.Exit(1)
+    console.print(f"Submission fee: [bold]{tao(ch['fee_rao'])}[/bold] (charged from your platform balance)")
+
+    signer = wallet.hotkey_signer(wallet_name, wallet_hotkey, wallet_path)
+    payload = protocol.submission_payload(
+        challenge_id=ch["id"], hotkey=signer.ss58, hf_repo=hf_repo, commit_sha=snap.commit_sha,
+        manifest_hash=snap.manifest_hash, nonce=secrets.token_hex(16), timestamp=int(time.time()))
+    result = client.post("/v1/submissions", json={"payload": payload,
+                                                  "signature": signer.sign(protocol.canonical_json(payload))})
+    console.print(f"[green]Submitted[/green] #{result['id']} to {ch['id']} as {signer.ss58}; "
+                  f"fee {tao(result['fee_rao'])}. Keep {hf_repo}@{snap.commit_sha[:10]} available and unchanged "
+                  "until Review is done.")
+
+
+@app.command()
+def submissions(as_json: bool = typer.Option(False, "--json")) -> None:
+    """Your submissions."""
+    rows = api().get("/v1/account/submissions")
+    if as_json:
+        return emit_json(rows)
+    table = Table("id", "challenge", "repo", "hotkey", "status", "fee", "submitted", "published")
+    for s in rows:
+        table.add_row(str(s["id"]), s["challenge_id"], f"{s['hf_repo']}@{s['commit_sha'][:8]}", s["hotkey"][:10] + "...",
+                      s["status"] + (f" ({s['status_reason']})" if s["status_reason"] else ""), tao(s["fee_rao"]),
+                      local_time(s["submitted_at"]), s["published_repo"] or "")
+    console.print(table)
+
+
+# ------------------------------------------------------------------ BenchHub
+
+def _access_line(v: dict) -> str:
+    a = v["access"]
+    colour = "green" if a["can_download"] else "red"
+    return f"[{colour}]{'can download now' if a['can_download'] else 'cannot download: ' + a['reason']}[/{colour}]"
+
+
+@bench_app.command("list")
+def bench_list(category: Optional[str] = None, model_family: Optional[str] = None,
+               visibility: Optional[str] = typer.Option(None, help="public|private"),
+               search: Optional[str] = None, as_json: bool = typer.Option(False, "--json")) -> None:
+    """List BenchHub benchmarks."""
+    params = {k: v for k, v in {"category": category, "model_family": model_family, "visibility": visibility,
+                                "search": search}.items() if v}
+    rows = api(require_key=False).get("/v1/benchmarks", params=params)
+    if as_json:
+        return emit_json(rows)
+    table = Table("id", "latest", "category", "families", "visibility", "state", "you")
+    for b in rows:
+        v = b["latest"]
+        table.add_row(b["id"], v["version"], b["category"], ",".join(b["model_families"]), v["visibility"],
+                      v["state"], "yes" if v["access"]["can_download"] else "no")
+    console.print(table)
+
+
+@bench_app.command("info")
+def bench_info(bench_id: str, version: Optional[str] = typer.Option(None, "--version")) -> None:
+    """Visibility, active window and whether you can download it now."""
+    client = api(require_key=False)
+    v = client.get(f"/v1/benchmarks/{bench_id}/versions/{version or 'latest'}")
+    console.print(f"[bold]{v['benchmark_id']}@{v['version']}[/bold]  {v['visibility']}  state={v['state']}")
+    if v["visibility"] == "private":
+        console.print(f"  active window: {local_time(v['active_from'])} -> {local_time(v['active_until'])}")
+    console.print(f"  rule: {v['access']['rule']}")
+    console.print(f"  {_access_line(v)}")
+    console.print(f"  sha256 {v['sha256']}  size {v['size_bytes'] / 1e6:.1f} MB")
+
+
+@bench_app.command("download")
+def bench_download(refs: list[str] = typer.Argument(..., help="id or id@version"),
+                   force: bool = typer.Option(False, "--force"),
+                   cache_dir: Optional[Path] = typer.Option(None, "--cache-dir")) -> None:
+    """Download (and cache) bundles. Private bundles only during their active window."""
+    client = api()
+    root = config.bench_cache_dir(str(cache_dir) if cache_dir else None)
+    for ref in refs:
+        path = bench.download(client, ref, root, force=force)
+        console.print(f"[green]{ref}[/green] -> {path}")
+
+
+@bench_app.command("upload")
+def bench_upload(folder: Path, visibility: str = typer.Option(..., help="public|private"),
+                 thumbnail: Optional[Path] = typer.Option(None, "--thumbnail")) -> None:
+    """Upload a bundle folder containing manifest.yaml (team/admin only). An admin reviews it."""
+    if visibility not in ("public", "private"):
+        raise ApiError(400, "--visibility must be public or private")
+    v = bench.upload(api(), folder, visibility, thumbnail,
+                     progress=lambda done, total: console.print(f"  uploaded part {done}/{total}"))
+    console.print(f"[green]Uploaded[/green] {v['benchmark_id']}@{v['version']}: {v['state']}"
+                  + (f" ({v['review_note']})" if v.get("review_note") else ""))
+
+
+@bench_app.command("status")
+def bench_status(bench_id: Optional[str] = typer.Argument(None)) -> None:
+    """Review status of your uploads."""
+    rows = [r for r in api().get("/v1/account/benchmark-uploads") if not bench_id or r["benchmark_id"] == bench_id]
+    table = Table("benchmark", "version", "requested", "state", "window", "note")
+    for r in rows:
+        window = f"{local_time(r['active_from'])} -> {local_time(r['active_until'])}" if r["active_from"] else ""
+        table.add_row(r["benchmark_id"], r["version"], r["visibility"], r["state"], window, r["review_note"])
+    console.print(table)
+
+
+@cache_app.command("list")
+def cache_list(cache_dir: Optional[Path] = typer.Option(None, "--cache-dir")) -> None:
+    table = Table("benchmark", "version", "size", "path")
+    for e in bench.cache_entries(config.bench_cache_dir(str(cache_dir) if cache_dir else None)):
+        table.add_row(e["benchmark_id"], e["version"], f"{e['disk_bytes'] / 1e6:.1f} MB", e["path"])
+    console.print(table)
+
+
+@cache_app.command("info")
+def cache_info(cache_dir: Optional[Path] = typer.Option(None, "--cache-dir")) -> None:
+    root = config.bench_cache_dir(str(cache_dir) if cache_dir else None)
+    entries = bench.cache_entries(root)
+    console.print(f"{root}: {len(entries)} bundles, {sum(e['disk_bytes'] for e in entries) / 1e9:.2f} GB")
+
+
+@cache_app.command("clear")
+def cache_clear(bench_id: Optional[str] = typer.Argument(None),
+                cache_dir: Optional[Path] = typer.Option(None, "--cache-dir")) -> None:
+    removed = bench.cache_clear(config.bench_cache_dir(str(cache_dir) if cache_dir else None), bench_id)
+    console.print(f"Removed {removed} cached benchmark(s).")
+
+
+# ------------------------------------------------------------------ eval local
+
+SPLIT_STAGES = ("prepare", "predict", "score")
+
+
+def docker_command(image: str, model: Path, benches: dict[str, Path], out: Path, cfg: Path, gpus: str,
+                   stage: Optional[str] = None) -> list[str]:
+    """Same sandbox as the validator. With a split stage, only that stage's mounts are given."""
+    cmd = ["docker", "run", "--rm", "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+           "--read-only", "--tmpfs", "/tmp:rw,exec,size=16g", "--shm-size", "8g", "-e", "HOME=/tmp"]
+    run = out.parent.resolve()
+    bench_mounts = [f"{path.resolve()}:/benchmark/{bench_id}:ro" for bench_id, path in benches.items()]
+    mounts = {
+        None: [f"{model.resolve()}:/model:ro", f"{out.resolve()}:/out", f"{cfg.resolve()}:/config:ro", *bench_mounts],
+        "prepare": [f"{cfg.resolve()}:/config:ro", *bench_mounts, f"{run / 'inputs'}:/inputs"],
+        "predict": [f"{model.resolve()}:/model:ro", f"{run / 'inputs'}:/inputs:ro", f"{run / 'predictions'}:/predictions"],
+        "score": [f"{cfg.resolve()}:/config:ro", *bench_mounts, f"{run / 'predictions'}:/predictions:ro",
+                  f"{out.resolve()}:/out"],
+    }[stage]
+    for m in mounts:
+        cmd += ["-v", m]
+    if stage:
+        cmd += ["-e", f"UNIDROID_STAGE={stage}"]
+    if gpus:
+        cmd += ["--gpus", gpus]
+    return cmd + [image]
+
+
+@eval_app.command("local")
+def eval_local(
+    challenge: Optional[str] = typer.Option(None, "--challenge"),
+    path: Optional[Path] = typer.Option(None, "--path", help="Local model folder."),
+    hf_repo: Optional[str] = typer.Option(None, "--hf-repo"),
+    revision: str = typer.Option("main", "--revision"),
+    hf_token: Optional[str] = typer.Option(None, "--hf-token", envvar="HF_TOKEN"),
+    image: Optional[str] = typer.Option(None, "--image", help="Override the evaluator image."),
+    gpus: str = typer.Option("all", "--gpus", help="Docker --gpus value; empty for CPU."),
+    out_dir: Optional[Path] = typer.Option(None, "--out"),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Print the docker command only."),
+) -> None:
+    """Run the challenge's evaluator image on the public benchmarks (same contract validators use)."""
+    client = api()
+    ch = pick_challenge(client, challenge)
+    public = [b for b in ch.get("benchmarks", []) if b["phase"] == "public"]
+    if not public:
+        raise ApiError(400, f"{ch['id']} has no public benchmarks to evaluate on")
+    benches = {b["benchmark_id"]: bench.download(client, f"{b['benchmark_id']}@{b['version']}",
+                                                 config.bench_cache_dir()) for b in public}
+    if path:
+        model = path
+    elif hf_repo:
+        from huggingface_hub import snapshot_download
+
+        token = hfrepo.local_token(hf_token)
+        snap = hfrepo.resolve(hf_repo, revision, token)
+        model = config.home() / "models" / hf_repo.replace("/", "__") / snap.commit_sha
+        snapshot_download(hf_repo, revision=snap.commit_sha, token=token or False, local_dir=model)
+    else:
+        raise ApiError(400, "pass --path or --hf-repo")
+    out = out_dir or Path(f"udcli-eval-{ch['id']}-{int(time.time())}")
+    cfg = out / "config"
+    (out / "out").mkdir(parents=True, exist_ok=True)
+    cfg.mkdir(parents=True, exist_ok=True)
+    (cfg / "eval.json").write_text(json.dumps({**(ch.get("eval_config") or {}), "phase": "public",
+                                               "benchmarks": list(benches)}, indent=2), encoding="utf-8")
+    split = (ch.get("eval_config") or {}).get("sandbox") == "split"
+    cmds = [docker_command(image or ch["evaluator_image"], model, benches, out / "out", cfg, gpus, stage)
+            for stage in (SPLIT_STAGES if split else (None,))]
+    for cmd in cmds:
+        typer.echo(subprocess.list2cmdline(cmd) if os.name == "nt" else shlex.join(cmd))
+    if dry_run:
+        return
+    if not shutil.which("docker"):
+        raise ApiError(400, "docker is not installed or not on PATH")
+    if split:
+        (out / "inputs").mkdir(exist_ok=True)
+        (out / "predictions").mkdir(exist_ok=True)
+    code = 0
+    for cmd in cmds:
+        code = subprocess.call(cmd)
+        if code != 0:
+            break
+    results_path = out / "out" / "results.json"
+    if code != 0 or not results_path.is_file():
+        raise ApiError(1, f"evaluator failed (exit code {code}); see the output above")
+    results = json.loads(results_path.read_text(encoding="utf-8"))
+    console.print(f"[green]Score {results.get('score')}[/green]  metrics={results.get('metrics')}  ({results_path})")
+
+
+def main() -> None:
+    try:
+        app()
+    except ApiError as exc:
+        err.print(f"[red]Error:[/red] {exc.detail}")
+        raise SystemExit(1) from None
+    except (wallet.WalletError, bench.BenchError, hfrepo.HfRepoError) as exc:
+        err.print(f"[red]Error:[/red] {exc}")
+        raise SystemExit(1) from None

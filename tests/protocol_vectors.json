@@ -1,0 +1,50 @@
+{
+  "seed_hex": "0101010101010101010101010101010101010101010101010101010101010101",
+  "public_key_hex": "189dac29296d31814dc8c56cf3d36a0543372bba7538fa322a4aebfebc39e056",
+  "ss58": "5CcyqxXnJucaCnQQvvUg5EPzj1uoNAxACZvzArHw5aVDvgNH",
+  "manifest": {
+    "files": [
+      [
+        "config.json",
+        "748b66d8b480ffe61c439c98631971baaeb22d48"
+      ],
+      [
+        "model.safetensors",
+        "9a129038d9a00aed0cf6a7ea059ca50a813449061ab87848cf1a13eafdf33b2c"
+      ],
+      [
+        "README.md",
+        "fc72a5c1094e203eefcd1c710f060957ebbbaac4"
+      ]
+    ],
+    "manifest_hash": "cd284d9d9f56cbd8b7865a84b46a95bf4c03c9b9d995d26759eb4f21476369b3"
+  },
+  "git_blob_id": {
+    "data_utf8": "hello\n",
+    "blob_id": "ce013625030ba8dba906f756967f9e9ca394464a"
+  },
+  "submission": {
+    "payload": {
+      "type": "unidroid.submission.v1",
+      "challenge_id": "pi05-libero-s1",
+      "hotkey": "5CcyqxXnJucaCnQQvvUg5EPzj1uoNAxACZvzArHw5aVDvgNH",
+      "hf_repo": "alice/pi05-libero",
+      "commit_sha": "0123456789abcdef0123456789abcdef01234567",
+      "manifest_hash": "cd284d9d9f56cbd8b7865a84b46a95bf4c03c9b9d995d26759eb4f21476369b3",
+      "terms": "unidroid.publish-winners.v1",
+      "nonce": "7f3c9a0e5b2d4c18",
+      "timestamp": 1767225600
+    },
+    "canonical_utf8": "{\"challenge_id\":\"pi05-libero-s1\",\"commit_sha\":\"0123456789abcdef0123456789abcdef01234567\",\"hf_repo\":\"alice/pi05-libero\",\"hotkey\":\"5CcyqxXnJucaCnQQvvUg5EPzj1uoNAxACZvzArHw5aVDvgNH\",\"manifest_hash\":\"cd284d9d9f56cbd8b7865a84b46a95bf4c03c9b9d995d26759eb4f21476369b3\",\"nonce\":\"7f3c9a0e5b2d4c18\",\"terms\":\"unidroid.publish-winners.v1\",\"timestamp\":1767225600,\"type\":\"unidroid.submission.v1\"}",
+    "signature_hex": "1ec93c2c54317e015eb512cb6cfde83c9a29e32ec5cc35094cbd7bbc6632896ef855624f637946c984721446f454d955e79d813d23bd3f149f5ecdead3cdf982"
+  },
+  "request": {
+    "method": "POST",
+    "path": "/v1/validator/results",
+    "timestamp": 1767225600,
+    "nonce": "a1b2c3d4",
+    "body_utf8": "{\"submission_id\":1}",
+    "message_utf8": "POST\n/v1/validator/results\n1767225600\na1b2c3d4\n4ee3cc156abbacae79e8191c483239ba69d27be9dfd3eb44c4b5734396d61b41",
+    "signature_hex": "6ee3b1b4bcd624e4f546837cd9d6c36a2d4bc7b279e248d85398528aad2a50373a5f1ac4d132576e563e183c582a20c792c8bf80a2afacd9bde812b7c31fa589"
+  }
+}

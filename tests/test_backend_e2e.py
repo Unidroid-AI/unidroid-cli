@@ -1,0 +1,180 @@
+"""udcli against the real backend app in-process. Skipped unless unidroid-backend is installed."""
+
+from __future__ import annotations
+
+import os
+import secrets
+import time
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+import yaml
+
+pytest.importorskip("unidroid_backend")
+sr25519 = pytest.importorskip("sr25519")
+
+from fastapi.testclient import TestClient  # noqa: E402
+from typer.testing import CliRunner  # noqa: E402
+
+from unidroid_cli import cli, hfrepo, http, wallet  # noqa: E402
+
+ADMIN = "admin@unidroid.test"
+
+
+def make_signer(seed: bytes | None = None) -> wallet.Signer:
+    from unidroid_backend.protocol import ss58_encode
+
+    pair = sr25519.pair_from_seed(seed or secrets.token_bytes(32))
+    return wallet.Signer(ss58_encode(pair[0]), lambda msg: sr25519.sign(pair, msg).hex())
+
+
+def iso(dt: datetime) -> str:
+    return dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+@pytest.fixture()
+def backend(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    chain_file = tmp_path / "chain.yaml"
+    chain_file.write_text(yaml.safe_dump({"registered": [], "validators": {}, "transfers": []}))
+    platform = make_signer(b"\x09" * 32).ss58
+    for k, v in {
+        "UNIDROID_DATABASE_URL": f"sqlite:///{tmp_path / 'db.sqlite'}", "UNIDROID_HF_BACKEND": "fake",
+        "UNIDROID_DEV_CHAIN_FILE": str(chain_file), "UNIDROID_LOCAL_STORAGE_DIR": str(tmp_path / "storage"),
+        "UNIDROID_PUBLISH_WORK_DIR": str(tmp_path / "publish"), "UNIDROID_PUBLIC_URL": "http://testserver",
+        "UNIDROID_BOOTSTRAP_ADMIN_EMAIL": ADMIN, "UNIDROID_PLATFORM_ADDRESS": platform,
+        "UNIDROID_API_URL": "http://testserver", "UNIDROID_HOME": str(tmp_path / "home"),
+    }.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.delenv("UNIDROID_API_KEY", raising=False)
+    from unidroid_backend import config, db, security
+    from unidroid_backend.main import create_app
+    from unidroid_backend.services import chain, hf, storage
+
+    for fn in (config.get_settings, db.get_engine, db.get_sessionmaker, security._fernet, chain.get_chain,
+               hf.get_hf, storage.get_storage):
+        fn.cache_clear()
+    with TestClient(create_app()) as client:
+        monkeypatch.setattr(http, "TRANSPORT", client._transport)
+        monkeypatch.setattr(cli.console, "width", 300)
+        monkeypatch.setattr(cli.err, "width", 300)
+
+        def set_chain(**data):
+            current = yaml.safe_load(chain_file.read_text()) or {}
+            current.update(data)
+            chain_file.write_text(yaml.safe_dump(current))
+            os.utime(chain_file, (time.time() + 1, time.time() + 1))
+
+        yield client, hf.get_hf(), set_chain, platform
+
+
+def run(*args: str, ok: bool = True):
+    result = CliRunner().invoke(cli.app, list(args))
+    if ok:
+        assert result.exit_code == 0, f"{args}: {result.output}\n{result.exception!r}"
+    return result
+
+
+def signup(client, email: str) -> dict:
+    r = client.post("/v1/auth/signup", json={"email": email, "password": "password123"})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def api_key(client, session: str, scopes: list[str]) -> str:
+    r = client.post("/v1/account/api-keys", headers={"Authorization": f"Bearer {session}"},
+                    json={"name": "cli", "scopes": scopes})
+    return r.json()["key"]
+
+
+def write_bundle(folder: Path, bench_id: str) -> Path:
+    (folder / "scenes").mkdir(parents=True)
+    (folder / "scenes" / "a.json").write_text("{}")
+    (folder / "manifest.yaml").write_text(yaml.safe_dump({
+        "id": bench_id, "name": bench_id, "version": "1.0.0", "category": "manipulation",
+        "model_families": ["pi05"], "format": "libero", "description": "test"}))
+    return folder
+
+
+def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    client, hub, set_chain, platform = backend
+    admin = {"Authorization": f"Bearer {signup(client, ADMIN)['token']}"}
+
+    # Team uploads two bundles through the CLI; admin accepts.
+    team = signup(client, "team@x.test")
+    client.post(f"/v1/admin/users/{team['user']['id']}/role", headers=admin, json={"role": "team"})
+    run("login", "--key", api_key(client, team["token"], ["full"]))
+    out = run("bench", "upload", str(write_bundle(tmp_path / "pub", "libero-public")), "--visibility", "public")
+    assert "pending_review" in out.output
+    run("bench", "upload", str(write_bundle(tmp_path / "hid", "libero-hidden")), "--visibility", "private")
+    assert "libero-hidden" in run("bench", "status").output
+    r = client.post("/v1/admin/benchmarks/libero-public/versions/1.0.0/accept", headers=admin,
+                    json={"visibility": "public"})
+    assert r.json()["state"] == "public_live"
+
+    now = datetime.now(UTC)
+    names = ["contest_start", "submit_start", "eval_start", "review_start", "reward_start", "reward_end"]
+    sched = {n: iso(now - timedelta(minutes=30) + timedelta(hours=i)) for i, n in enumerate(names)}
+    r = client.post("/v1/admin/challenges", headers=admin, json={
+        "id": "pi05-s1", "name": "pi0.5 S1", "model_family": "pi05", "evaluator_image": "ghcr.io/unidroid/eval:1",
+        "fee_base_rao": 100_000_000, "submission_rules": {"required_files": ["config.json", "*.safetensors"]},
+        "benchmarks": [{"benchmark_id": "libero-public", "version": "1.0.0", "phase": "public"},
+                       {"benchmark_id": "libero-hidden", "version": "1.0.0", "phase": "private"}], **sched})
+    assert r.status_code == 200, r.text
+    client.post("/v1/admin/benchmarks/libero-hidden/versions/1.0.0/accept", headers=admin,
+                json={"visibility": "private", "challenge_id": "pi05-s1"})
+
+    # Miner: login, HF token, coldkey, deposit.
+    miner = signup(client, "m@x.test")
+    run("login", "--key", api_key(client, miner["token"], ["challenge"]))
+    assert "m@x.test" in run("whoami").output
+    hub.tokens["hf_alice_readtoken"] = "alice"
+    assert "alice" in run("hf", "set-token", "--token", "hf_alice_readtoken").output
+    coldkey, hotkey = make_signer(), make_signer()
+    monkeypatch.setattr(wallet, "coldkey_signer", lambda name, path=None: coldkey)
+    monkeypatch.setattr(wallet, "hotkey_signer", lambda name, hk, path=None: hotkey)
+    run("account", "register-coldkey", "--wallet", "miner")
+    set_chain(transfers=[{"ref": "1-1", "sender": coldkey.ss58, "receiver": platform, "amount_rao": 10**9}],
+              registered=[hotkey.ss58])
+    from unidroid_backend.worker import tick
+
+    tick()
+    assert "1.0000 TAO" in run("account", "balance").output
+
+    # Model on (fake) Hugging Face; check + submit.
+    sha = hub.add_commit("alice/pi05", {"config.json": b"{}", "model.safetensors": b"w" * 4096},
+                         private_for={"alice"})
+
+    def fake_resolve(repo, revision, token):
+        files = hub.file_manifest(repo, revision, "hf_alice_readtoken")
+        return hfrepo.RepoSnapshot(repo, revision, [hfrepo.RepoFile(f.path, f.hash, f.size, f.lfs) for f in files])
+
+    monkeypatch.setattr(hfrepo, "resolve", fake_resolve)
+    monkeypatch.setattr(hfrepo, "local_token", lambda explicit=None: "local")
+    assert "pi05-s1" in run("challenge", "list").output
+    assert "libero-hidden" in run("challenge", "show", "pi05-s1").output
+    assert "All checks passed" in run("check", "--hf-repo", "alice/pi05", "--revision", sha).output
+    out = run("submit", "--hf-repo", "alice/pi05", "--revision", sha, "--yes")
+    assert "Submitted" in out.output and "0.1000 TAO" in out.output
+    assert "accepted" in run("submissions").output
+    assert "0.9000 TAO" in run("account", "balance").output
+
+    # A replayed / closed-window submission surfaces the server's reason.
+    bad = run("submit", "--hf-repo", "alice/pi05", "--revision", sha, "--challenge", "nope", "--yes", ok=False)
+    assert isinstance(bad.exception, http.ApiError) and bad.exception.status == 404
+
+    # BenchHub downloads: public ok (cached, sha-verified), private refused with the rule's reason.
+    run("bench", "download", "libero-public")
+    assert (tmp_path / "home" / "bench-cache" / "libero-public" / "1.0.0" / "bundle" / "manifest.yaml").is_file()
+    run("bench", "download", "libero-public")  # served from cache
+    assert "libero-public" in run("bench", "cache", "list").output
+    denied = run("bench", "download", "libero-hidden", ok=False)
+    assert "validators/team only" in denied.exception.detail
+    assert "cannot download" in run("bench", "info", "libero-hidden").output
+
+    # Local eval wiring (dry run).
+    model = tmp_path / "model"
+    model.mkdir()
+    out = run("eval", "local", "--path", str(model), "--out", str(tmp_path / "ev"), "--dry-run")
+    assert "--network none" in out.output and "/benchmark/libero-public:ro" in out.output
+    assert (tmp_path / "ev" / "config" / "eval.json").is_file()
