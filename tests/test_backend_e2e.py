@@ -40,10 +40,13 @@ def backend(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     platform = make_signer(b"\x09" * 32).ss58
     for k, v in {
         "UNIDROID_DATABASE_URL": f"sqlite:///{tmp_path / 'db.sqlite'}", "UNIDROID_HF_BACKEND": "fake",
-        "UNIDROID_DEV_CHAIN_FILE": str(chain_file), "UNIDROID_LOCAL_STORAGE_DIR": str(tmp_path / "storage"),
+        "UNIDROID_EMAIL_BACKEND": "console", "UNIDROID_CHAIN_BACKEND": "dev",
+        "UNIDROID_DEV_CHAIN_FILE": str(chain_file),
+        "UNIDROID_LOCAL_STORAGE_DIR": str(tmp_path / "storage"),
         "UNIDROID_PUBLISH_WORK_DIR": str(tmp_path / "publish"), "UNIDROID_PUBLIC_URL": "http://testserver",
         "UNIDROID_BOOTSTRAP_ADMIN_EMAIL": ADMIN, "UNIDROID_PLATFORM_ADDRESS": platform,
         "UNIDROID_API_URL": "http://testserver", "UNIDROID_HOME": str(tmp_path / "home"),
+        "UNIDROID_FERNET_KEY": "",
     }.items():
         monkeypatch.setenv(k, v)
     monkeypatch.delenv("UNIDROID_API_KEY", raising=False)
@@ -140,9 +143,8 @@ def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     run("account", "register-coldkey", "--wallet", "miner")
     set_chain(transfers=[{"ref": "1-1", "sender": coldkey.ss58, "receiver": platform, "amount_rao": 10**9}],
               registered=[hotkey.ss58])
-    from unidroid_backend.worker import tick
-
-    tick()
+    assert "Credited" in run("account", "claim", "1-1").output
+    assert "No new deposits" in run("account", "sync").output
     assert "1.0000 TAO" in run("account", "balance").output
 
     # Model on (fake) Hugging Face; check + submit.

@@ -111,24 +111,65 @@ def whoami() -> None:
 
 @account_app.command("balance")
 def account_balance() -> None:
-    """Platform balance used for submission fees."""
+    """Platform balance used for submission fees, plus how to deposit TAO."""
     data = api().get("/v1/account/balance")
-    platform = api(require_key=False).get("/v1/platform")
     console.print(f"Balance: [bold]{tao(data['balance_rao'])}[/bold]")
-    if platform.get("platform_address"):
-        console.print(f"Deposit by transferring TAO from a registered coldkey to {platform['platform_address']}")
+    if not data.get("deposit_available"):
+        console.print("Deposits are currently unavailable.")
+        return
+    console.print(f"Network: {data.get('network')}")
+    console.print(f"Send TAO to: [bold]{data['platform_address']}[/bold]")
+    if data.get("coldkeys"):
+        console.print("From (registered coldkeys):")
+        for ck in data["coldkeys"]:
+            console.print(f"  {ck}")
+    else:
+        console.print("Register a coldkey first: [bold]udcli account register-coldkey --wallet <name>[/bold]")
+    for tier in data.get("bonus_tiers") or []:
+        console.print(f"Bonus: deposit ≥ {tier['min_tao']} TAO → {tier['multiplier']}x credit")
+    console.print("Then claim with the extrinsic id, or refresh recent transfers:")
+    console.print("  udcli account claim <block-index>     # e.g. 9092713-0006")
+    console.print("  udcli account sync")
 
 
 @account_app.command("ledger")
 def account_ledger(as_json: bool = typer.Option(False, "--json")) -> None:
-    """Deposits, fees and refunds."""
+    """Deposits, bonuses, fees and refunds."""
     rows = api().get("/v1/account/ledger")
     if as_json:
         return emit_json(rows)
-    table = Table("time", "kind", "amount", "note")
+    table = Table("time", "kind", "amount", "balance after", "note")
     for r in rows:
-        table.add_row(local_time(r["created_at"]), r["kind"], tao(r["amount_rao"]), r["note"])
+        table.add_row(local_time(r["created_at"]), r["kind"], tao(r["amount_rao"]),
+                      tao(r.get("balance_after_rao", 0)), r["note"])
     console.print(table)
+
+
+@account_app.command("claim")
+def account_claim(reference: str = typer.Argument(..., help="Extrinsic id, e.g. 9092713-0006.")) -> None:
+    """Credit one transfer from your coldkey to the platform address by extrinsic id."""
+    data = api().post("/v1/account/deposits/claim", json={"reference": reference})
+    _print_deposit_result(data)
+
+
+@account_app.command("sync")
+def account_sync() -> None:
+    """Credit recent transfers from your registered coldkeys to the platform address."""
+    data = api().post("/v1/account/deposits/sync")
+    _print_deposit_result(data)
+
+
+def _print_deposit_result(data: dict) -> None:
+    if data.get("confirmed"):
+        msg = f"Credited {tao(data['credited_rao'])} from {data['confirmed']} transfer(s)"
+        if data.get("bonus_rao"):
+            msg += f" (incl. {tao(data['bonus_rao'])} bonus)"
+        console.print(msg)
+    elif data.get("message"):
+        console.print(data["message"])
+    else:
+        console.print("No new deposits found")
+    console.print(f"Balance: [bold]{tao(data['balance_rao'])}[/bold]")
 
 
 @account_app.command("register-coldkey")
