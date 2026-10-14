@@ -76,7 +76,11 @@ def run(*args: str, ok: bool = True):
 
 
 def signup(client, email: str) -> dict:
+    from unidroid_backend.services.email import latest_signup_code
+
     r = client.post("/v1/auth/signup", json={"email": email, "password": "password123"})
+    assert r.status_code == 202, r.text
+    r = client.post("/v1/auth/signup/verify", json={"email": email, "code": latest_signup_code(email)})
     assert r.status_code == 200, r.text
     return r.json()
 
