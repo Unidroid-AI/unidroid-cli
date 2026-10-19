@@ -71,6 +71,14 @@ def test_missing_api_key_value():
     assert "requires a value" in str(result.exception)
 
 
+def test_short_help_flag():
+    runner = CliRunner()
+    for args in (["-h"], ["account", "-h"], ["login", "-h"], ["account", "api-keys", "-h"]):
+        result = runner.invoke(cli.app, args)
+        assert result.exit_code == 0, result.output
+        assert "Usage:" in result.output
+
+
 def test_logged_out_message(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("UNIDROID_HOME", str(tmp_path))
     monkeypatch.delenv("UNIDROID_API_KEY", raising=False)

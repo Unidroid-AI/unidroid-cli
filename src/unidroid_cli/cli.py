@@ -64,15 +64,22 @@ def _take_auth_flags(args: list[str]) -> list[str]:
     return cleaned
 
 
+_CONTEXT = {"help_option_names": ["-h", "--help"]}
+
 app = typer.Typer(cls=_AuthGroup, help="Unidroid: robotics model challenges on Bittensor.", no_args_is_help=True,
-                  pretty_exceptions_enable=False)
-account_app = typer.Typer(help="Balance, ledger, coldkey and API keys.", no_args_is_help=True)
-keys_app = typer.Typer(help="Manage API keys.", no_args_is_help=True)
-hf_app = typer.Typer(help="Hugging Face read token used by the platform and validators.", no_args_is_help=True)
-challenge_app = typer.Typer(help="Browse challenges and leaderboards.", no_args_is_help=True)
-bench_app = typer.Typer(help="BenchHub: download, upload and cache benchmark bundles.", no_args_is_help=True)
-cache_app = typer.Typer(help="Local BenchHub cache.", no_args_is_help=True)
-eval_app = typer.Typer(help="Evaluate a model locally with a challenge's evaluator image.", no_args_is_help=True)
+                  pretty_exceptions_enable=False, context_settings=_CONTEXT)
+account_app = typer.Typer(help="Balance, ledger, coldkey and API keys.", no_args_is_help=True,
+                          context_settings=_CONTEXT)
+keys_app = typer.Typer(help="Manage API keys.", no_args_is_help=True, context_settings=_CONTEXT)
+hf_app = typer.Typer(help="Hugging Face read token used by the platform and validators.", no_args_is_help=True,
+                     context_settings=_CONTEXT)
+challenge_app = typer.Typer(help="Browse challenges and leaderboards.", no_args_is_help=True,
+                            context_settings=_CONTEXT)
+bench_app = typer.Typer(help="BenchHub: download, upload and cache benchmark bundles.", no_args_is_help=True,
+                        context_settings=_CONTEXT)
+cache_app = typer.Typer(help="Local BenchHub cache.", no_args_is_help=True, context_settings=_CONTEXT)
+eval_app = typer.Typer(help="Evaluate a model locally with a challenge's evaluator image.", no_args_is_help=True,
+                       context_settings=_CONTEXT)
 app.add_typer(account_app, name="account")
 account_app.add_typer(keys_app, name="api-keys")
 app.add_typer(hf_app, name="hf")
@@ -177,9 +184,8 @@ def account_balance() -> None:
         console.print("Register a coldkey first: [bold]udcli account register-coldkey --wallet <name>[/bold]")
     for tier in data.get("bonus_tiers") or []:
         console.print(f"Bonus: deposit ≥ {tier['min_tao']} TAO → {tier['multiplier']}x credit")
-    console.print("Then claim with the extrinsic id, or refresh recent transfers:")
+    console.print("Then claim with the extrinsic id:")
     console.print("  udcli account claim <block-index>     # e.g. 9092713-0006")
-    console.print("  udcli account sync")
 
 
 @account_app.command("ledger")
@@ -199,13 +205,6 @@ def account_ledger(as_json: bool = typer.Option(False, "--json")) -> None:
 def account_claim(reference: str = typer.Argument(..., help="Extrinsic id, e.g. 9092713-0006.")) -> None:
     """Credit one transfer from your coldkey to the platform address by extrinsic id."""
     data = api().post("/v1/account/deposits/claim", json={"reference": reference})
-    _print_deposit_result(data)
-
-
-@account_app.command("sync")
-def account_sync() -> None:
-    """Credit recent transfers from your registered coldkeys to the platform address."""
-    data = api().post("/v1/account/deposits/sync")
     _print_deposit_result(data)
 
 

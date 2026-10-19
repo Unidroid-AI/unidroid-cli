@@ -144,7 +144,6 @@ def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     set_chain(transfers=[{"ref": "1-1", "sender": coldkey.ss58, "receiver": platform, "amount_rao": 10**9}],
               registered=[hotkey.ss58])
     assert "Credited" in run("account", "claim", "1-1").output
-    assert "No new deposits" in run("account", "sync").output
     assert "1.0000 TAO" in run("account", "balance").output
     monkeypatch.setattr(wallet, "coldkey_address", lambda name, path=None: coldkey.ss58)
     assert "removed" in run("account", "remove-coldkey", "--wallet", "miner").output

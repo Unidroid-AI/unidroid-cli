@@ -22,7 +22,6 @@ udcli account remove-coldkey <ss58>           # or: --wallet miner
 udcli account balance                         # shows the address to send TAO to
 # After transferring TAO from that coldkey:
 udcli account claim 9092713-0006              # extrinsic id from the block explorer
-udcli account sync                            # or refresh recent transfers
 
 udcli challenge list
 udcli challenge show pi05-libero-s1
@@ -62,7 +61,7 @@ A bundle needs `manifest.yaml` with `id`, `name`, `version`, `category`, `model_
 
 ## Other commands
 
-`whoami`, `logout`, `account ledger|claim|sync`, `account remove-coldkey`, `account api-keys list|create|revoke`, `hf status|remove`.
+`whoami`, `logout`, `account ledger|claim`, `account remove-coldkey`, `account api-keys list|create|revoke`, `hf status|remove`.
 List commands accept `--json`.
 
 ## Development
