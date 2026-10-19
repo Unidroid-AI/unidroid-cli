@@ -14,9 +14,11 @@ Env: `UNIDROID_API_URL` (`https://api.unidroid.ai`), `UNIDROID_API_KEY`, `UNIDRO
 ## Miner quick start
 
 ```bash
-udcli login                                   # API key from unidroid.ai/account/api-keys
+udcli login                                   # optional: save an API key from unidroid.ai/account/api-keys
+udcli account balance --api-key unidroid_...  # or pass the key on any command; overrides login
 udcli hf set-token                            # read-only HF token for validators
 udcli account register-coldkey --wallet miner
+udcli account remove-coldkey <ss58>           # or: --wallet miner
 udcli account balance                         # shows the address to send TAO to
 # After transferring TAO from that coldkey:
 udcli account claim 9092713-0006              # extrinsic id from the block explorer
@@ -31,6 +33,10 @@ udcli submit --challenge pi05-libero-s1 --hf-repo you/pi05-libero --revision mai
 udcli submissions
 udcli challenge leaderboard pi05-libero-s1
 ```
+
+`--api-key` and `--api-url` work on every command, before or after the subcommand. They apply only to
+that run, so you can use another account without `udcli login` and without replacing the saved key.
+`UNIDROID_API_KEY` does the same when the flag is omitted.
 
 `submit` pins the revision to a commit SHA, hashes the manifest, shows terms and fee, and signs with
 your **hotkey**. Keep that commit available and unchanged until Review ends, or you're disqualified.
@@ -56,7 +62,7 @@ A bundle needs `manifest.yaml` with `id`, `name`, `version`, `category`, `model_
 
 ## Other commands
 
-`whoami`, `logout`, `account ledger|claim|sync`, `account api-keys list|create|revoke`, `hf status|remove`.
+`whoami`, `logout`, `account ledger|claim|sync`, `account remove-coldkey`, `account api-keys list|create|revoke`, `hf status|remove`.
 List commands accept `--json`.
 
 ## Development

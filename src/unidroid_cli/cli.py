@@ -12,10 +12,13 @@ import time
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
+from urllib.parse import quote
 
+import click
 import typer
 from rich.console import Console
 from rich.table import Table
+from typer.core import TyperGroup
 
 from . import __version__, bench, checks, config, hfrepo, protocol, wallet
 from .http import Api, ApiError
@@ -23,7 +26,45 @@ from .http import Api, ApiError
 console = Console()
 err = Console(stderr=True)
 
-app = typer.Typer(help="Unidroid: robotics model challenges on Bittensor.", no_args_is_help=True,
+STATE: dict = {"api_url": None, "api_key": None}
+_AUTH_FLAGS = {"--api-key": "api_key", "--api-url": "api_url"}
+
+
+class _AuthGroup(TyperGroup):
+    """Accept --api-key and --api-url anywhere, including after a subcommand."""
+
+    def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
+        if ctx.parent is None:
+            STATE["api_url"] = None
+            STATE["api_key"] = None
+            args = _take_auth_flags(args)
+        return super().parse_args(ctx, args)
+
+
+def _take_auth_flags(args: list[str]) -> list[str]:
+    cleaned: list[str] = []
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        name = _AUTH_FLAGS.get(arg)
+        if name is None:
+            for flag, flag_name in _AUTH_FLAGS.items():
+                prefix = flag + "="
+                if arg.startswith(prefix):
+                    STATE[flag_name] = arg[len(prefix):]
+                    break
+            else:
+                cleaned.append(arg)
+            i += 1
+            continue
+        if i + 1 >= len(args):
+            raise click.UsageError(f"Option {arg!r} requires a value.")
+        STATE[name] = args[i + 1]
+        i += 2
+    return cleaned
+
+
+app = typer.Typer(cls=_AuthGroup, help="Unidroid: robotics model challenges on Bittensor.", no_args_is_help=True,
                   pretty_exceptions_enable=False)
 account_app = typer.Typer(help="Balance, ledger, coldkey and API keys.", no_args_is_help=True)
 keys_app = typer.Typer(help="Manage API keys.", no_args_is_help=True)
@@ -40,7 +81,6 @@ app.add_typer(bench_app, name="bench")
 bench_app.add_typer(cache_app, name="cache")
 app.add_typer(eval_app, name="eval")
 
-STATE: dict = {"api_url": None, "api_key": None}
 TAO = 1_000_000_000
 
 
@@ -64,10 +104,20 @@ def emit_json(data) -> None:
 
 @app.callback()
 def _global(
-    api_url: Optional[str] = typer.Option(None, "--api-url", envvar="UNIDROID_API_URL", help="Override the API URL."),
-    api_key: Optional[str] = typer.Option(None, "--api-key", envvar="UNIDROID_API_KEY", help="Override the API key."),
+    api_url: Optional[str] = typer.Option(
+        None, "--api-url", envvar="UNIDROID_API_URL",
+        help="API URL for this run. Can be placed on any command."),
+    api_key: Optional[str] = typer.Option(
+        None, "--api-key", envvar="UNIDROID_API_KEY",
+        help="API key for this run (unidroid_...). Use another account, or skip `udcli login`. "
+             "Can be placed on any command."),
 ) -> None:
-    STATE["api_url"], STATE["api_key"] = api_url, api_key
+    # Explicit flags are applied in _AuthGroup before parsing. These values are the env vars
+    # when the flags were omitted, and must not replace a flag already taken from the command.
+    if api_url and not STATE["api_url"]:
+        STATE["api_url"] = api_url
+    if api_key and not STATE["api_key"]:
+        STATE["api_key"] = api_key
 
 
 @app.command()
@@ -185,6 +235,22 @@ def register_coldkey(
     client.post("/v1/account/coldkeys", json={"coldkey": signer.ss58, "nonce": nonce["nonce"],
                                               "signature": signer.sign(msg)})
     console.print(f"[green]Coldkey {signer.ss58} registered.[/green]")
+
+
+@account_app.command("remove-coldkey")
+def remove_coldkey(
+    coldkey: Optional[str] = typer.Argument(None, help="SS58 address to unregister."),
+    wallet_name: Optional[str] = typer.Option(None, "--wallet", help="Bittensor wallet; uses its coldkey address."),
+    wallet_path: Optional[str] = typer.Option(None, "--wallet-path"),
+) -> None:
+    """Unregister a coldkey. Later transfers from it no longer credit this account."""
+    if coldkey and wallet_name:
+        raise typer.BadParameter("Pass the SS58 address or --wallet, not both.")
+    ss58 = wallet.coldkey_address(wallet_name, wallet_path) if wallet_name else coldkey
+    if not ss58:
+        raise typer.BadParameter("Pass the coldkey SS58 address, or --wallet.")
+    api().delete(f"/v1/account/coldkeys/{quote(ss58, safe='')}")
+    console.print(f"[green]Coldkey {ss58} removed.[/green]")
 
 
 @keys_app.command("list")

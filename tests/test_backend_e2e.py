@@ -146,6 +146,11 @@ def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert "Credited" in run("account", "claim", "1-1").output
     assert "No new deposits" in run("account", "sync").output
     assert "1.0000 TAO" in run("account", "balance").output
+    monkeypatch.setattr(wallet, "coldkey_address", lambda name, path=None: coldkey.ss58)
+    assert "removed" in run("account", "remove-coldkey", "--wallet", "miner").output
+    run("account", "register-coldkey", "--wallet", "miner")
+    assert "removed" in run("account", "remove-coldkey", coldkey.ss58).output
+    run("account", "register-coldkey", "--wallet", "miner")
 
     # Model on (fake) Hugging Face; check + submit.
     sha = hub.add_commit("alice/pi05", {"config.json": b"{}", "model.safetensors": b"w" * 4096},
