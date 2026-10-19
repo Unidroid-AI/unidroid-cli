@@ -155,13 +155,59 @@ def logout() -> None:
     console.print("Logged out.")
 
 
+def _print_account(me: dict, coldkeys: list | None = None) -> None:
+    """Labeled account summary, in the same shape as npcli account whoami."""
+    console.print("[bold]Current user[/bold]")
+    lines: list[tuple[str, str | None]] = [
+        ("Name", me.get("fullname")),
+        ("Email", me.get("email")),
+        ("Role", me.get("role")),
+        ("Status", me.get("status")),
+        ("Scopes", ", ".join(me["scopes"]) if me.get("scopes") else None),
+    ]
+    if me.get("auth"):
+        lines.append(("Auth", me["auth"]))
+    if me.get("email_verified") is not None:
+        lines.append(("Email verified", "yes" if me["email_verified"] else "no"))
+    if me.get("created_at"):
+        lines.append(("Joined", local_time(me["created_at"])))
+    for label, key in (("GitHub", "github_url"), ("Discord", "discord_handle"), ("Website", "website_url")):
+        if me.get(key):
+            lines.append((label, me[key]))
+    for label, value in lines:
+        if value:
+            console.print(f"  {label}: {value}")
+    hotkeys = me.get("hotkeys") or []
+    if hotkeys:
+        console.print("  Validator hotkeys:")
+        for hk in hotkeys:
+            console.print(f"    {hk}")
+    if coldkeys is not None:
+        if coldkeys:
+            console.print("  Coldkeys:")
+            for row in coldkeys:
+                console.print(f"    {row['coldkey'] if isinstance(row, dict) else row}")
+        else:
+            console.print("  Coldkeys: none")
+
+
 @app.command()
 def whoami() -> None:
     """Show the authenticated account."""
-    me = api().get("/v1/auth/me")
-    console.print(f"{me['email']}  role={me['role']}  scopes={','.join(me['scopes'])}")
-    if me.get("hotkeys"):
-        console.print(f"validator hotkeys: {', '.join(me['hotkeys'])}")
+    client = api()
+    me = client.get("/v1/auth/me")
+    coldkeys = None
+    scopes = set(me.get("scopes") or [])
+    if me.get("auth") == "session" or scopes & {"full", "challenge"}:
+        try:
+            listed = client.get("/v1/account/coldkeys")
+        except ApiError as exc:
+            if exc.status not in (401, 403):
+                raise
+        else:
+            if isinstance(listed, list):
+                coldkeys = listed
+    _print_account(me, coldkeys)
 
 
 # ------------------------------------------------------------------ account
