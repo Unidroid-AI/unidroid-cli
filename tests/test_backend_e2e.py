@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import secrets
 import time
@@ -99,7 +100,8 @@ def write_bundle(folder: Path, bench_id: str) -> Path:
     (folder / "scenes" / "a.json").write_text("{}")
     (folder / "manifest.yaml").write_text(yaml.safe_dump({
         "id": bench_id, "name": bench_id, "version": "1.0.0", "category": "manipulation",
-        "model_families": ["pi05"], "format": "libero", "description": "test"}))
+        "model_families": ["pi0.5"], "format": "libero", "description": "test",
+        "robot": "franka-panda", "robot_type": "arm"}))
     return folder
 
 
@@ -123,7 +125,9 @@ def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     names = ["contest_start", "submit_start", "eval_start", "review_start", "reward_start", "reward_end"]
     sched = {n: iso(now - timedelta(minutes=30) + timedelta(hours=i)) for i, n in enumerate(names)}
     r = client.post("/v1/admin/challenges", headers=admin, json={
-        "id": "pi05-s1", "name": "pi0.5 S1", "model_family": "pi05", "evaluator_image": "ghcr.io/unidroid/eval:1",
+        "id": "pi05-s1", "name": "pi0.5 S1", "brain_id": "pi0.5-v0",
+        "public_eval": {"evaluator_image": "ghcr.io/unidroid/eval:1"},
+        "private_eval": {"evaluator_image": "ghcr.io/unidroid/eval:1", "seeds": [5]},
         "fee_base_rao": 100_000_000, "submission_rules": {"required_files": ["config.json", "*.safetensors"]},
         "benchmarks": [{"benchmark_id": "libero-public", "version": "1.0.0", "phase": "public"},
                        {"benchmark_id": "libero-hidden", "version": "1.0.0", "phase": "private"}], **sched})
@@ -161,8 +165,13 @@ def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 
     monkeypatch.setattr(hfrepo, "resolve", fake_resolve)
     monkeypatch.setattr(hfrepo, "local_token", lambda explicit=None: "local")
-    assert "pi05-s1" in run("challenge", "list").output
-    assert "libero-hidden" in run("challenge", "show", "pi05-s1").output
+    listing = run("challenge", "list").output
+    assert "pi05-s1" in listing and "(VLA)" in listing
+    row = json.loads(run("challenge", "list", "--json").output)[0]
+    assert row["brain"]["id"] == "pi0.5-v0" and row["robots"] == [{"robot": "franka-panda", "robot_type": "arm"}]
+    shown = run("challenge", "show", "pi05-s1").output
+    assert "private: libero-hidden" in shown and "pi0.5-v0" in shown
+    assert "seeds hidden until Reward" in shown and "seeds=[5]" not in shown
     assert "All checks passed" in run("check", "--hf-repo", "alice/pi05", "--revision", sha).output
     out = run("submit", "--hf-repo", "alice/pi05", "--revision", sha, "--yes")
     assert "Submitted" in out.output and "0.1000 TAO" in out.output
@@ -187,4 +196,6 @@ def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     model.mkdir()
     out = run("eval", "local", "--path", str(model), "--out", str(tmp_path / "ev"), "--dry-run")
     assert "--network none" in out.output and "/benchmark/libero-public:ro" in out.output
-    assert (tmp_path / "ev" / "config" / "eval.json").is_file()
+    assert "ghcr.io/unidroid/eval:1" in out.output
+    eval_json = json.loads((tmp_path / "ev" / "config" / "eval.json").read_text())
+    assert eval_json["phase"] == "public" and eval_json["num_episodes"] == 10 and "evaluator_image" not in eval_json

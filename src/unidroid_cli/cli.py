@@ -365,11 +365,27 @@ def challenge_list(all_: bool = typer.Option(False, "--all", help="Include upcom
     rows = api(require_key=False).get("/v1/challenges", params=None if all_ else {"status": "active"})
     if as_json:
         return emit_json(rows)
-    table = Table("id", "name", "model family", "period", "uploads close", "fee")
+    table = Table("id", "name", "brain", "robot", "period", "uploads close", "fee")
     for c in rows:
-        table.add_row(c["id"], c["name"], c["model_family"], c["current_period"], local_time(c["eval_start"]),
-                      tao(c["fee_rao"]))
+        table.add_row(c["id"], c["name"], brain_label(c.get("brain")), robots_label(c.get("robots")),
+                      c["current_period"], local_time(c["eval_start"]), tao(c["fee_rao"]))
     console.print(table)
+
+
+def brain_label(brain: Optional[dict]) -> str:
+    return f"{brain['name']} ({brain['model_type'].upper()})" if brain else "-"
+
+
+def robots_label(robots: Optional[list]) -> str:
+    return ", ".join(" ".join(x for x in (r.get("robot"), r.get("robot_type")) if x) for r in robots or []) or "-"
+
+
+def eval_summary(cfg: Optional[dict]) -> str:
+    if not cfg:
+        return "none"
+    keys = ("num_episodes", "max_episode_steps", "timeout_min", "sandbox", "seeds")
+    parts = [f"{k}={cfg[k]}" for k in keys if cfg.get(k) not in (None, [], "")]
+    return f"{cfg.get('evaluator_image', '?')}  " + " ".join(parts)
 
 
 @challenge_app.command("show")
@@ -377,13 +393,26 @@ def challenge_show(challenge_id: str, as_json: bool = typer.Option(False, "--jso
     c = api(require_key=False).get(f"/v1/challenges/{challenge_id}")
     if as_json:
         return emit_json(c)
-    console.print(f"[bold]{c['name']}[/bold] ({c['id']}) - {c['model_family']} - period: {c['current_period']}")
+    console.print(f"[bold]{c['name']}[/bold] ({c['id']}) - period: {c['current_period']}")
+    if c.get("subtitle"):
+        console.print(f"  {c['subtitle']}")
+    brain = c.get("brain")
+    console.print(f"  brain         {brain_label(brain)}" + (f" - {brain['id']}" if brain else ""))
+    if brain:
+        dim = f", {brain['action_dim']}-D" if brain.get("action_dim") else ""
+        console.print(f"  checkpoint    {brain.get('checkpoint_format') or '-'}; base {brain.get('base_checkpoint') or '-'}; "
+                      f"actions {brain.get('action_space') or '-'}{dim}")
+    console.print(f"  robot         {robots_label(c.get('robots'))}")
     for f in ("contest_start", "submit_start", "eval_start", "review_start", "reward_start", "reward_end"):
         console.print(f"  {f:<14} {local_time(c[f])}")
     console.print(f"  fee           {tao(c['fee_rao'])} per upload; podium split {c['podium_split']}")
-    console.print(f"  evaluator     {c['evaluator_image']}")
+    console.print(f"  public eval   {eval_summary(c.get('public_eval'))}")
+    hidden = "" if c.get("private_eval_revealed") else " (seeds hidden until Reward)"
+    console.print(f"  private eval  {eval_summary(c.get('private_eval'))}{hidden}")
+    console.print(f"  private sha   {c.get('private_eval_sha256', '-')}")
     for b in c.get("benchmarks", []):
-        console.print(f"  benchmark     [{b['phase']}] {b['benchmark_id']}@{b['version']} - {b['access']['rule']}")
+        console.print(f"  benchmark     {b['phase']}: {b['benchmark_id']}@{b['version']} - {b['access']['rule']}",
+                      markup=False)
 
 
 @challenge_app.command("leaderboard")
@@ -504,18 +533,20 @@ def _access_line(v: dict) -> str:
 
 @bench_app.command("list")
 def bench_list(category: Optional[str] = None, model_family: Optional[str] = None,
+               robot_type: Optional[str] = typer.Option(None, help="arm|bimanual|mobile_manipulator|humanoid|quadruped"),
                visibility: Optional[str] = typer.Option(None, help="public|private"),
                search: Optional[str] = None, as_json: bool = typer.Option(False, "--json")) -> None:
     """List BenchHub benchmarks."""
-    params = {k: v for k, v in {"category": category, "model_family": model_family, "visibility": visibility,
-                                "search": search}.items() if v}
+    params = {k: v for k, v in {"category": category, "model_family": model_family, "robot_type": robot_type,
+                                "visibility": visibility, "search": search}.items() if v}
     rows = api(require_key=False).get("/v1/benchmarks", params=params)
     if as_json:
         return emit_json(rows)
-    table = Table("id", "latest", "category", "families", "visibility", "state", "you")
+    table = Table("id", "latest", "category", "robot", "families", "visibility", "state", "you")
     for b in rows:
         v = b["latest"]
-        table.add_row(b["id"], v["version"], b["category"], ",".join(b["model_families"]), v["visibility"],
+        robot = " ".join(x for x in (b.get("robot"), b.get("robot_type")) if x) or "-"
+        table.add_row(b["id"], v["version"], b["category"], robot, ",".join(b["model_families"]), v["visibility"],
                       v["state"], "yes" if v["access"]["can_download"] else "no")
     console.print(table)
 
@@ -633,9 +664,13 @@ def eval_local(
     """Run the challenge's evaluator image on the public benchmarks (same contract validators use)."""
     client = api()
     ch = pick_challenge(client, challenge)
+    public_eval = dict(ch.get("public_eval") or {})
+    if not public_eval:
+        raise ApiError(400, f"{ch['id']} has no public evaluation to run locally")
     public = [b for b in ch.get("benchmarks", []) if b["phase"] == "public"]
     if not public:
         raise ApiError(400, f"{ch['id']} has no public benchmarks to evaluate on")
+    evaluator_image = public_eval.pop("evaluator_image", "")
     benches = {b["benchmark_id"]: bench.download(client, f"{b['benchmark_id']}@{b['version']}",
                                                  config.bench_cache_dir()) for b in public}
     if path:
@@ -653,10 +688,10 @@ def eval_local(
     cfg = out / "config"
     (out / "out").mkdir(parents=True, exist_ok=True)
     cfg.mkdir(parents=True, exist_ok=True)
-    (cfg / "eval.json").write_text(json.dumps({**(ch.get("eval_config") or {}), "phase": "public",
+    (cfg / "eval.json").write_text(json.dumps({**public_eval, "phase": "public",
                                                "benchmarks": list(benches)}, indent=2), encoding="utf-8")
-    split = (ch.get("eval_config") or {}).get("sandbox") == "split"
-    cmds = [docker_command(image or ch["evaluator_image"], model, benches, out / "out", cfg, gpus, stage)
+    split = public_eval.get("sandbox") == "split"
+    cmds = [docker_command(image or evaluator_image, model, benches, out / "out", cfg, gpus, stage)
             for stage in (SPLIT_STAGES if split else (None,))]
     for cmd in cmds:
         typer.echo(subprocess.list2cmdline(cmd) if os.name == "nt" else shlex.join(cmd))
