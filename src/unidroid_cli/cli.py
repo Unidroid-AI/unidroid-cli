@@ -379,12 +379,13 @@ def robots_label(robots: Optional[list]) -> str:
     return ", ".join(" ".join(x for x in (r.get("robot"), r.get("robot_type")) if x) for r in robots or []) or "-"
 
 
-def eval_summary(cfg: Optional[dict]) -> str:
-    if not cfg:
+def eval_summary(text: Optional[str], revealed: bool = True) -> str:
+    if not revealed:
+        return "hidden until Reward"
+    if not text:
         return "none"
-    keys = ("num_episodes", "max_episode_steps", "timeout_min", "sandbox", "seeds")
-    parts = [f"{k}={cfg[k]}" for k in keys if cfg.get(k) not in (None, [], "")]
-    return f"{cfg.get('evaluator_image', '?')}  " + " ".join(parts)
+    lines = [line for line in text.splitlines() if line.strip()]
+    return f"YAML ({len(lines)} lines)"
 
 
 @challenge_app.command("show")
@@ -393,8 +394,6 @@ def challenge_show(challenge_id: str, as_json: bool = typer.Option(False, "--jso
     if as_json:
         return emit_json(c)
     console.print(f"[bold]{c['name']}[/bold] ({c['id']}) - period: {c['current_period']}")
-    if c.get("subtitle"):
-        console.print(f"  {c['subtitle']}")
     brain = c.get("brain")
     console.print(f"  brain         {brain_label(brain)}" + (f" - {brain['id']}" if brain else ""))
     if brain:
@@ -412,9 +411,10 @@ def challenge_show(challenge_id: str, as_json: bool = typer.Option(False, "--jso
     console.print(f"{fee_line}; podium split {c['podium_split']}")
     if c.get("test_mode"):
         console.print("  test mode     on; only whitelisted accounts can submit")
+    console.print(f"  task repo     {c.get('task_repo', '-')}")
+    console.print(f"  eval repo     {c.get('eval_repo', '-')}")
     console.print(f"  public eval   {eval_summary(c.get('public_eval'))}")
-    hidden = "" if c.get("private_eval_revealed") else " (seeds hidden until Reward)"
-    console.print(f"  private eval  {eval_summary(c.get('private_eval'))}{hidden}")
+    console.print(f"  private eval  {eval_summary(c.get('private_eval'), c.get('private_eval_revealed', False))}")
     console.print(f"  private sha   {c.get('private_eval_sha256', '-')}")
     for b in c.get("benchmarks", []):
         console.print(f"  benchmark     {b['phase']}: {b['benchmark_id']}@{b['version']} - {b['access']['rule']}",
@@ -460,9 +460,9 @@ def check_cmd(
     revision: str = typer.Option("main", "--revision"),
     hf_token: Optional[str] = typer.Option(None, "--hf-token", envvar="HF_TOKEN"),
 ) -> None:
-    """Check required files, config schema and size against the challenge rules."""
+    """Check required files, config schema and size."""
     ch = pick_challenge(api(require_key=False), challenge)
-    rules = ch.get("submission_rules") or {}
+    rules: dict = {}
     if path:
         _report(checks.check(checks.local_files(path), rules, checks.local_config(path, rules)))
     elif hf_repo:
@@ -498,7 +498,7 @@ def submit(
     snap = hfrepo.resolve(hf_repo, revision, token)
     console.print(f"Pinned {hf_repo}@{revision} -> commit [bold]{snap.commit_sha}[/bold] "
                   f"({len(snap.files)} files, {snap.total_bytes / 1e9:.2f} GB)")
-    _report(_remote_problems(snap, ch.get("submission_rules") or {}, token))
+    _report(_remote_problems(snap, {}, token))
 
     terms = client.get("/v1/platform")["terms"]
     console.print(f"\n[bold]Publication terms[/bold] ({terms['id']}):\n{terms['text']}\n")
@@ -638,9 +638,6 @@ def cache_clear(bench_id: Optional[str] = typer.Argument(None),
 
 # ------------------------------------------------------------------ eval local
 
-SPLIT_STAGES = ("prepare", "predict", "score")
-
-
 def docker_command(image: str, model: Path, benches: dict[str, Path], out: Path, cfg: Path, gpus: str,
                    stage: Optional[str] = None) -> list[str]:
     """Same sandbox as the validator. With a split stage, only that stage's mounts are given."""
@@ -671,21 +668,22 @@ def eval_local(
     hf_repo: Optional[str] = typer.Option(None, "--hf-repo"),
     revision: str = typer.Option("main", "--revision"),
     hf_token: Optional[str] = typer.Option(None, "--hf-token", envvar="HF_TOKEN"),
-    image: Optional[str] = typer.Option(None, "--image", help="Override the evaluator image."),
+    image: Optional[str] = typer.Option(None, "--image", help="Evaluator container image."),
     gpus: str = typer.Option("all", "--gpus", help="Docker --gpus value; empty for CPU."),
     out_dir: Optional[Path] = typer.Option(None, "--out"),
     dry_run: bool = typer.Option(False, "--dry-run", help="Print the docker command only."),
 ) -> None:
-    """Run the challenge's evaluator image on the public benchmarks (same contract validators use)."""
+    """Run an evaluator image on the public benchmarks, with the challenge YAML mounted unchanged."""
     client = api()
     ch = pick_challenge(client, challenge)
-    public_eval = dict(ch.get("public_eval") or {})
-    if not public_eval:
+    public_eval = ch.get("public_eval") or ""
+    if not isinstance(public_eval, str) or not public_eval.strip():
         raise ApiError(400, f"{ch['id']} has no public evaluation to run locally")
     public = [b for b in ch.get("benchmarks", []) if b["phase"] == "public"]
     if not public:
         raise ApiError(400, f"{ch['id']} has no public benchmarks to evaluate on")
-    evaluator_image = public_eval.pop("evaluator_image", "")
+    if not image:
+        raise ApiError(400, "pass --image; the challenge stores an eval repo, not a container image")
     benches = {b["benchmark_id"]: bench.download(client, f"{b['benchmark_id']}@{b['version']}",
                                                  config.bench_cache_dir()) for b in public}
     if path:
@@ -703,20 +701,14 @@ def eval_local(
     cfg = out / "config"
     (out / "out").mkdir(parents=True, exist_ok=True)
     cfg.mkdir(parents=True, exist_ok=True)
-    (cfg / "eval.json").write_text(json.dumps({**public_eval, "phase": "public",
-                                               "benchmarks": list(benches)}, indent=2), encoding="utf-8")
-    split = public_eval.get("sandbox") == "split"
-    cmds = [docker_command(image or evaluator_image, model, benches, out / "out", cfg, gpus, stage)
-            for stage in (SPLIT_STAGES if split else (None,))]
+    (cfg / "eval.yaml").write_text(public_eval, encoding="utf-8")
+    cmds = [docker_command(image, model, benches, out / "out", cfg, gpus, None)]
     for cmd in cmds:
         typer.echo(subprocess.list2cmdline(cmd) if os.name == "nt" else shlex.join(cmd))
     if dry_run:
         return
     if not shutil.which("docker"):
         raise ApiError(400, "docker is not installed or not on PATH")
-    if split:
-        (out / "inputs").mkdir(exist_ok=True)
-        (out / "predictions").mkdir(exist_ok=True)
     code = 0
     for cmd in cmds:
         code = subprocess.call(cmd)

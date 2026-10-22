@@ -124,11 +124,13 @@ def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     now = datetime.now(UTC)
     names = ["contest_start", "submit_start", "eval_start", "review_start", "reward_start", "reward_end"]
     sched = {n: iso(now - timedelta(minutes=30) + timedelta(hours=i)) for i, n in enumerate(names)}
+    public_eval = "num_episodes: 10\nseeds: [1]\n"
     r = client.post("/v1/admin/challenges", headers=admin, json={
         "id": "pi05-s1", "name": "pi0.5 S1", "brain_id": "pi0.5-v0",
-        "public_eval": {"evaluator_image": "ghcr.io/unidroid/eval:1"},
-        "private_eval": {"evaluator_image": "ghcr.io/unidroid/eval:1", "seeds": [5]},
-        "fee_base_rao": 100_000_000, "submission_rules": {"required_files": ["config.json", "*.safetensors"]},
+        "task_repo": "https://github.com/unidroid/franka-tabletop",
+        "eval_repo": "https://github.com/unidroid/franka-eval",
+        "public_eval": public_eval, "private_eval": "num_episodes: 50\nseeds: [5]\n",
+        "fee_base_rao": 100_000_000,
         "benchmarks": [{"benchmark_id": "libero-public", "version": "1.0.0", "phase": "public"},
                        {"benchmark_id": "libero-hidden", "version": "1.0.0", "phase": "private"}], **sched})
     assert r.status_code == 200, r.text
@@ -171,7 +173,8 @@ def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert row["brain"]["id"] == "pi0.5-v0" and row["robots"] == [{"robot": "franka-panda", "robot_type": "arm"}]
     shown = run("challenge", "show", "pi05-s1").output
     assert "private: libero-hidden" in shown and "pi0.5-v0" in shown
-    assert "seeds hidden until Reward" in shown and "seeds=[5]" not in shown
+    assert "hidden until Reward" in shown and "seeds: [5]" not in shown
+    assert "github.com/unidroid/franka-tabletop" in shown
     assert "All checks passed" in run("check", "--hf-repo", "alice/pi05", "--revision", sha).output
     out = run("submit", "--hf-repo", "alice/pi05", "--revision", sha, "--yes")
     assert "Submitted" in out.output and "0.1000 TAO" in out.output
@@ -194,8 +197,8 @@ def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     # Local eval wiring (dry run).
     model = tmp_path / "model"
     model.mkdir()
-    out = run("eval", "local", "--path", str(model), "--out", str(tmp_path / "ev"), "--dry-run")
+    out = run("eval", "local", "--path", str(model), "--out", str(tmp_path / "ev"), "--dry-run",
+              "--image", "ghcr.io/unidroid/eval:1")
     assert "--network none" in out.output and "/benchmark/libero-public:ro" in out.output
     assert "ghcr.io/unidroid/eval:1" in out.output
-    eval_json = json.loads((tmp_path / "ev" / "config" / "eval.json").read_text())
-    assert eval_json["phase"] == "public" and eval_json["num_episodes"] == 10 and "evaluator_image" not in eval_json
+    assert (tmp_path / "ev" / "config" / "eval.yaml").read_text() == public_eval

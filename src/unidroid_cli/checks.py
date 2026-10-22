@@ -1,6 +1,6 @@
-"""Pre-submission checks against a challenge's ``submission_rules``.
+"""Pre-submission checks.
 
-Rules (all optional), set per challenge by admins::
+The defaults require ``config.json`` and reject pickle files. Callers can pass extra rules::
 
     {"required_files": ["config.json", "*.safetensors"],
      "forbidden_files": ["*.pkl", "*.pt"],
