@@ -1,4 +1,4 @@
-"""BenchHub client: cached downloads (sha256-verified) and multipart uploads."""
+"""BenchHub client: cached downloads (sha256-verified), multipart uploads and Nepher EnvHub links."""
 
 from __future__ import annotations
 
@@ -24,6 +24,15 @@ class BenchError(Exception):
 def parse_ref(ref: str) -> tuple[str, str]:
     bench_id, _, version = ref.partition("@")
     return bench_id, version or "latest"
+
+
+def source_label(v: dict) -> str:
+    """R2, EnvHub <env id>, or an R2 copy of an EnvHub environment. Hidden EnvHub ids are only sent to insiders."""
+    source = v.get("source") or {"kind": "hosted"}
+    env_id = source.get("envhub_env_id")
+    if source.get("kind") == "envhub":
+        return f"EnvHub {env_id}" if env_id else "EnvHub"
+    return f"R2 (copy of {env_id})" if env_id else "R2"
 
 
 def _sha256_file(path: Path) -> str:
@@ -67,20 +76,32 @@ def download(api: Api, ref: str, cache_dir: Path, force: bool = False) -> Path:
     shutil.rmtree(target / "bundle", ignore_errors=True)
     with zipfile.ZipFile(archive) as zf:
         zf.extractall(target / "bundle")
-    meta_path.write_text(json.dumps({k: info[k] for k in ("benchmark_id", "version", "sha256", "size_bytes")},
-                                    indent=2), encoding="utf-8")
+    meta = {k: info[k] for k in ("benchmark_id", "version", "sha256", "size_bytes")}
+    meta["source"] = info.get("source", "hosted")
+    meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
     return target / "bundle"
 
 
 def read_manifest(folder: Path) -> dict:
-    path = folder / MANIFEST
+    return read_manifest_file(folder / MANIFEST)
+
+
+def read_manifest_file(path: Path) -> dict:
+    if path.is_dir():
+        path = path / MANIFEST
     if not path.is_file():
-        raise BenchError(f"{folder} has no {MANIFEST}")
+        raise BenchError(f"{path} not found")
     data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     missing = [k for k in REQUIRED_KEYS if k not in data]
     if missing:
-        raise BenchError(f"{MANIFEST} is missing: {', '.join(missing)}")
+        raise BenchError(f"{path.name} is missing: {', '.join(missing)}")
     return json.loads(json.dumps(data, default=str))
+
+
+def link(api: Api, env_id: str, manifest_path: Path, visibility: str) -> dict:
+    """Register a Nepher EnvHub environment as a BenchHub version. The server pins its current bundle sha256."""
+    return api.post("/v1/benchmarks/links", json={
+        "manifest": read_manifest_file(manifest_path), "envhub_env_id": env_id, "visibility": visibility})
 
 
 def make_zip(folder: Path, out: Path, thumbnail: Path | None = None) -> None:

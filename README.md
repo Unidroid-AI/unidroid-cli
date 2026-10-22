@@ -48,9 +48,15 @@ udcli bench list [--model-family pi05] [--visibility public]
 udcli bench info libero-spatial
 udcli bench download libero-spatial[@1.0.0]     # sha256-verified, cached
 udcli bench upload ./my-bench --visibility private [--thumbnail cover.png]   # team role
+udcli bench link franka-tabletop-v13 --manifest bench.yaml --visibility private   # team role, Nepher EnvHub
 udcli bench status
 udcli bench cache list | info | clear [id]
 ```
+
+A version is either uploaded to R2 or linked from the Nepher EnvHub. `bench link` takes an EnvHub environment
+id and a BenchHub `manifest.yaml` (or its folder); the bundle stays on EnvHub and the server pins its current
+sha256. Downloads work the same for both: the API checks access and returns a short-lived URL, and EnvHub bundles
+are streamed through the Unidroid API. You never need a Nepher API key.
 
 - **Public**: any logged-in user.
 - **Private**: validators and the uploading team, only during the active window (UTC). Never miners.

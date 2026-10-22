@@ -63,6 +63,25 @@ def test_parse_ref():
     assert bench.parse_ref("libero@1.2") == ("libero", "1.2")
 
 
+def test_source_label():
+    assert bench.source_label({}) == "R2"
+    assert bench.source_label({"source": {"kind": "hosted", "envhub_env_id": None}}) == "R2"
+    assert bench.source_label({"source": {"kind": "envhub", "envhub_env_id": "ft-v13"}}) == "EnvHub ft-v13"
+    assert bench.source_label({"source": {"kind": "envhub", "envhub_env_id": None}}) == "EnvHub"
+    assert bench.source_label({"source": {"kind": "hosted", "envhub_env_id": "ft-v13"}}) == "R2 (copy of ft-v13)"
+
+
+def test_manifest_file(tmp_path: Path):
+    path = tmp_path / "bench.yaml"
+    with pytest.raises(bench.BenchError, match="not found"):
+        bench.read_manifest_file(path)
+    path.write_text("id: x\nname: X\nversion: '13'\ncategory: m\nmodel_families: [pi05]\nformat: isaac-eval\n"
+                    "description: d\n")
+    assert bench.read_manifest_file(path)["version"] == "13"
+    (tmp_path / "manifest.yaml").write_text(path.read_text())
+    assert bench.read_manifest_file(tmp_path)["id"] == "x"
+
+
 def test_docker_command_is_sandboxed(tmp_path: Path):
     cmd = docker_command("img:1", tmp_path, {"b1": tmp_path}, tmp_path, tmp_path, "all")
     joined = " ".join(cmd)

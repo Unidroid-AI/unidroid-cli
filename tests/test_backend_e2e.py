@@ -6,6 +6,7 @@ import json
 import os
 import secrets
 import time
+import zipfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -44,6 +45,7 @@ def backend(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         "UNIDROID_EMAIL_BACKEND": "console", "UNIDROID_CHAIN_BACKEND": "dev",
         "UNIDROID_DEV_CHAIN_FILE": str(chain_file),
         "UNIDROID_LOCAL_STORAGE_DIR": str(tmp_path / "storage"),
+        "UNIDROID_ENVHUB_BACKEND": "fake", "UNIDROID_ENVHUB_FAKE_DIR": str(tmp_path / "envhub"),
         "UNIDROID_PUBLISH_WORK_DIR": str(tmp_path / "publish"), "UNIDROID_PUBLIC_URL": "http://testserver",
         "UNIDROID_BOOTSTRAP_ADMIN_EMAIL": ADMIN, "UNIDROID_PLATFORM_ADDRESS": platform,
         "UNIDROID_API_URL": "http://testserver", "UNIDROID_HOME": str(tmp_path / "home"),
@@ -53,10 +55,10 @@ def backend(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("UNIDROID_API_KEY", raising=False)
     from unidroid_backend import config, db, security
     from unidroid_backend.main import create_app
-    from unidroid_backend.services import chain, hf, storage
+    from unidroid_backend.services import chain, envhub, hf, storage
 
     for fn in (config.get_settings, db.get_engine, db.get_sessionmaker, security._fernet, chain.get_chain,
-               hf.get_hf, storage.get_storage):
+               hf.get_hf, storage.get_storage, envhub.get_envhub):
         fn.cache_clear()
     with TestClient(create_app()) as client:
         monkeypatch.setattr(http, "TRANSPORT", client._transport)
@@ -118,6 +120,25 @@ def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     run("bench", "upload", str(write_bundle(tmp_path / "hid", "libero-hidden")), "--visibility", "private")
     assert "libero-hidden" in run("bench", "status").output
     r = client.post("/v1/admin/benchmarks/libero-public/versions/1.0.0/accept", headers=admin,
+                    json={"visibility": "public"})
+    assert r.json()["state"] == "public_live"
+
+    # Team links a Nepher EnvHub environment; the bundle stays on (fake) EnvHub.
+    from unidroid_backend.services.envhub import get_envhub
+
+    bundle = tmp_path / "ft.zip"
+    with zipfile.ZipFile(bundle, "w") as zf:
+        zf.writestr("manifest.yaml", "id: franka-tabletop-v13\nversion: '13'\n")
+        zf.writestr("benchmark.yaml", "tasks: []\n")
+    get_envhub().add("franka-tabletop-v13", bundle.read_bytes())
+    bench_yaml = tmp_path / "bench.yaml"
+    bench_yaml.write_text(yaml.safe_dump({
+        "id": "franka-tabletop", "name": "Franka tabletop", "version": "13", "category": "manipulation",
+        "model_families": ["pi0.5"], "format": "isaac-eval", "description": "EnvHub scenes"}))
+    out = run("bench", "link", "franka-tabletop-v13", "--manifest", str(bench_yaml), "--visibility", "public")
+    assert "Linked franka-tabletop@13 -> EnvHub franka-tabletop-v13: pending_review" in out.output
+    assert "EnvHub" in run("bench", "status").output
+    r = client.post("/v1/admin/benchmarks/franka-tabletop/versions/13/accept", headers=admin,
                     json={"visibility": "public"})
     assert r.json()["state"] == "public_live"
 
@@ -193,6 +214,16 @@ def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     denied = run("bench", "download", "libero-hidden", ok=False)
     assert "validators/team only" in denied.exception.detail
     assert "cannot download" in run("bench", "info", "libero-hidden").output
+
+    # EnvHub-linked bundles download the same way, through the API, with no Nepher key on this machine.
+    run("bench", "download", "franka-tabletop@13")
+    cached = tmp_path / "home" / "bench-cache" / "franka-tabletop" / "13"
+    assert (cached / "bundle" / "benchmark.yaml").is_file()
+    assert json.loads((cached / "meta.json").read_text())["source"] == "envhub"
+    assert "source: EnvHub franka-tabletop-v13" in run("bench", "info", "franka-tabletop").output
+    listed = {b["id"]: b["latest"]["source"] for b in json.loads(run("bench", "list", "--json").output)}
+    assert listed["franka-tabletop"] == {"kind": "envhub", "envhub_env_id": "franka-tabletop-v13"}
+    assert listed["libero-public"]["kind"] == "hosted"
 
     # Local eval wiring (dry run).
     model = tmp_path / "model"

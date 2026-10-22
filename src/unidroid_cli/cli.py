@@ -75,7 +75,8 @@ hf_app = typer.Typer(help="Hugging Face read token used by the platform and vali
                      context_settings=_CONTEXT)
 challenge_app = typer.Typer(help="Browse challenges and leaderboards.", no_args_is_help=True,
                             context_settings=_CONTEXT)
-bench_app = typer.Typer(help="BenchHub: download, upload and cache benchmark bundles.", no_args_is_help=True,
+bench_app = typer.Typer(help="BenchHub: download, upload, link EnvHub environments and cache benchmark bundles.",
+                        no_args_is_help=True,
                         context_settings=_CONTEXT)
 cache_app = typer.Typer(help="Local BenchHub cache.", no_args_is_help=True, context_settings=_CONTEXT)
 eval_app = typer.Typer(help="Evaluate a model locally with a challenge's evaluator image.", no_args_is_help=True,
@@ -557,12 +558,13 @@ def bench_list(category: Optional[str] = None, model_family: Optional[str] = Non
     rows = api(require_key=False).get("/v1/benchmarks", params=params)
     if as_json:
         return emit_json(rows)
-    table = Table("id", "latest", "category", "robot", "families", "visibility", "state", "you")
+    table = Table("id", "latest", "category", "robot", "families", "source", "visibility", "state", "you")
     for b in rows:
         v = b["latest"]
         robot = " ".join(x for x in (b.get("robot"), b.get("robot_type")) if x) or "-"
-        table.add_row(b["id"], v["version"], b["category"], robot, ",".join(b["model_families"]), v["visibility"],
-                      v["state"], "yes" if v["access"]["can_download"] else "no")
+        table.add_row(b["id"], v["version"], b["category"], robot, ",".join(b["model_families"]),
+                      bench.source_label(v), v["visibility"], v["state"],
+                      "yes" if v["access"]["can_download"] else "no")
     console.print(table)
 
 
@@ -576,6 +578,7 @@ def bench_info(bench_id: str, version: Optional[str] = typer.Option(None, "--ver
         console.print(f"  active window: {local_time(v['active_from'])} -> {local_time(v['active_until'])}")
     console.print(f"  rule: {v['access']['rule']}")
     console.print(f"  {_access_line(v)}")
+    console.print(f"  source: {bench.source_label(v)}", markup=False)
     console.print(f"  sha256 {v['sha256']}  size {v['size_bytes'] / 1e6:.1f} MB")
 
 
@@ -603,14 +606,30 @@ def bench_upload(folder: Path, visibility: str = typer.Option(..., help="public|
                   + (f" ({v['review_note']})" if v.get("review_note") else ""))
 
 
+@bench_app.command("link")
+def bench_link(envhub_env_id: str = typer.Argument(..., help="Nepher EnvHub environment id"),
+               manifest: Path = typer.Option(..., "--manifest", help="BenchHub manifest.yaml (or its folder)"),
+               visibility: str = typer.Option(..., help="public|private")) -> None:
+    """Register a Nepher EnvHub environment as a BenchHub version (team/admin only). An admin reviews it.
+
+    The bundle stays on EnvHub. BenchHub pins its current sha256; you need no Nepher API key.
+    """
+    if visibility not in ("public", "private"):
+        raise ApiError(400, "--visibility must be public or private")
+    v = bench.link(api(), envhub_env_id, manifest, visibility)
+    console.print(f"[green]Linked[/green] {v['benchmark_id']}@{v['version']} -> EnvHub {envhub_env_id}: "
+                  f"{v['state']}, sha256 {v['sha256'][:12]}")
+
+
 @bench_app.command("status")
 def bench_status(bench_id: Optional[str] = typer.Argument(None)) -> None:
     """Review status of your uploads."""
     rows = [r for r in api().get("/v1/account/benchmark-uploads") if not bench_id or r["benchmark_id"] == bench_id]
-    table = Table("benchmark", "version", "requested", "state", "window", "note")
+    table = Table("benchmark", "version", "source", "requested", "state", "window", "note")
     for r in rows:
         window = f"{local_time(r['active_from'])} -> {local_time(r['active_until'])}" if r["active_from"] else ""
-        table.add_row(r["benchmark_id"], r["version"], r["visibility"], r["state"], window, r["review_note"])
+        table.add_row(r["benchmark_id"], r["version"], bench.source_label(r), r["visibility"], r["state"], window,
+                      r["review_note"])
     console.print(table)
 
 
