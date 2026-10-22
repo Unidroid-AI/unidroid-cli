@@ -144,8 +144,7 @@ def login(key: Optional[str] = typer.Option(None, "--key", help="API key (unidro
     if STATE["api_url"]:
         data["api_url"] = STATE["api_url"]
     path = config.save_credentials(data)
-    console.print(f"[green]Logged in[/green] as {me['email']} ({me['role']}); scopes {', '.join(me['scopes'])}. "
-                  f"Saved to {path}")
+    console.print(f"[green]Logged in[/green] as {me['email']} ({me['role']}). Saved to {path}")
 
 
 @app.command()
@@ -163,7 +162,6 @@ def _print_account(me: dict, coldkeys: list | None = None) -> None:
         ("Email", me.get("email")),
         ("Role", me.get("role")),
         ("Status", me.get("status")),
-        ("Scopes", ", ".join(me["scopes"]) if me.get("scopes") else None),
     ]
     if me.get("auth"):
         lines.append(("Auth", me["auth"]))
@@ -197,16 +195,14 @@ def whoami() -> None:
     client = api()
     me = client.get("/v1/auth/me")
     coldkeys = None
-    scopes = set(me.get("scopes") or [])
-    if me.get("auth") == "session" or scopes & {"full", "challenge"}:
-        try:
-            listed = client.get("/v1/account/coldkeys")
-        except ApiError as exc:
-            if exc.status not in (401, 403):
-                raise
-        else:
-            if isinstance(listed, list):
-                coldkeys = listed
+    try:
+        listed = client.get("/v1/account/coldkeys")
+    except ApiError as exc:
+        if exc.status not in (401, 403):
+            raise
+    else:
+        if isinstance(listed, list):
+            coldkeys = listed
     _print_account(me, coldkeys)
 
 
@@ -300,18 +296,18 @@ def remove_coldkey(
 
 @keys_app.command("list")
 def keys_list() -> None:
-    table = Table("id", "name", "prefix", "scopes", "created", "expires", "revoked")
+    table = Table("id", "name", "prefix", "created", "expires", "revoked")
     for k in api().get("/v1/account/api-keys"):
-        table.add_row(str(k["id"]), k["name"], k["prefix"] + "...", ",".join(k["scopes"]),
+        table.add_row(str(k["id"]), k["name"], k["prefix"] + "...",
                       local_time(k["created_at"]), local_time(k["expires_at"]), "yes" if k["revoked"] else "")
     console.print(table)
 
 
 @keys_app.command("create")
-def keys_create(name: str = typer.Option(...), scope: list[str] = typer.Option(["full"], help="full|challenge|validator"),
+def keys_create(name: str = typer.Option(...),
                 expires_in_days: Optional[int] = typer.Option(None)) -> None:
-    key = api().post("/v1/account/api-keys", json={"name": name, "scopes": scope, "expires_in_days": expires_in_days})
-    console.print(f"[green]Created[/green] {key['name']} ({','.join(key['scopes'])}):\n{key['key']}\n"
+    key = api().post("/v1/account/api-keys", json={"name": name, "expires_in_days": expires_in_days})
+    console.print(f"[green]Created[/green] {key['name']}:\n{key['key']}\n"
                   "[yellow]Store it now; it cannot be shown again.[/yellow]")
 
 
@@ -373,7 +369,10 @@ def challenge_list(all_: bool = typer.Option(False, "--all", help="Include upcom
 
 
 def brain_label(brain: Optional[dict]) -> str:
-    return f"{brain['name']} ({brain['model_type'].upper()})" if brain else "-"
+    if not brain:
+        return "-"
+    kind = brain.get("model_type_name") or str(brain.get("model_type") or "").upper()
+    return f"{brain['name']} ({kind})"
 
 
 def robots_label(robots: Optional[list]) -> str:
@@ -405,7 +404,14 @@ def challenge_show(challenge_id: str, as_json: bool = typer.Option(False, "--jso
     console.print(f"  robot         {robots_label(c.get('robots'))}")
     for f in ("contest_start", "submit_start", "eval_start", "review_start", "reward_start", "reward_end"):
         console.print(f"  {f:<14} {local_time(c[f])}")
-    console.print(f"  fee           {tao(c['fee_rao'])} per upload; podium split {c['podium_split']}")
+    fee = c.get("fee_schedule") or {}
+    fee_line = f"  fee           {tao(c['fee_rao'])} for your next upload"
+    if fee:
+        fee_line += (f" (base {tao(fee['base_rao'])}, max {tao(fee['max_rao'])}, "
+                     f"back to base {fee['decay_hours']:g}h after your last upload to this challenge)")
+    console.print(f"{fee_line}; podium split {c['podium_split']}")
+    if c.get("test_mode"):
+        console.print("  test mode     on; only whitelisted accounts can submit")
     console.print(f"  public eval   {eval_summary(c.get('public_eval'))}")
     hidden = "" if c.get("private_eval_revealed") else " (seeds hidden until Reward)"
     console.print(f"  private eval  {eval_summary(c.get('private_eval'))}{hidden}")
@@ -485,6 +491,8 @@ def submit(
     client = api()
     ch = pick_challenge(client, challenge)
     if not ch["accepting_submissions"]:
+        if ch.get("test_mode") and ch["current_period"] in ("contest", "submit"):
+            raise ApiError(403, f"{ch['id']} is in test mode; only whitelisted accounts can submit")
         raise ApiError(409, f"{ch['id']} is in its {ch['current_period']} period; uploads are closed")
     token = hfrepo.local_token(hf_token)
     snap = hfrepo.resolve(hf_repo, revision, token)
@@ -496,7 +504,14 @@ def submit(
     console.print(f"\n[bold]Publication terms[/bold] ({terms['id']}):\n{terms['text']}\n")
     if not yes and not typer.confirm("Accept the terms and submit?"):
         raise typer.Exit(1)
-    console.print(f"Submission fee: [bold]{tao(ch['fee_rao'])}[/bold] (charged from your platform balance)")
+    fs = ch.get("fee_schedule") or {}
+    if fs and ch["fee_rao"] > fs["base_rao"]:
+        note = f" It falls back to {tao(fs['base_rao'])} {fs['decay_hours']:g}h after your last upload to this challenge."
+    elif fs and fs["max_rao"] > fs["base_rao"]:
+        note = f" Uploading again within {fs['decay_hours']:g}h costs up to {tao(fs['max_rao'])}."
+    else:
+        note = ""
+    console.print(f"Submission fee: [bold]{tao(ch['fee_rao'])}[/bold] (charged from your platform balance).{note}")
 
     signer = wallet.hotkey_signer(wallet_name, wallet_hotkey, wallet_path)
     payload = protocol.submission_payload(
@@ -533,7 +548,7 @@ def _access_line(v: dict) -> str:
 
 @bench_app.command("list")
 def bench_list(category: Optional[str] = None, model_family: Optional[str] = None,
-               robot_type: Optional[str] = typer.Option(None, help="arm|bimanual|mobile_manipulator|humanoid|quadruped"),
+               robot_type: Optional[str] = typer.Option(None, help="robot type"),
                visibility: Optional[str] = typer.Option(None, help="public|private"),
                search: Optional[str] = None, as_json: bool = typer.Option(False, "--json")) -> None:
     """List BenchHub benchmarks."""

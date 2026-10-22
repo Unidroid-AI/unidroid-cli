@@ -89,9 +89,9 @@ def signup(client, email: str) -> dict:
     return r.json()
 
 
-def api_key(client, session: str, scopes: list[str]) -> str:
+def api_key(client, session: str) -> str:
     r = client.post("/v1/account/api-keys", headers={"Authorization": f"Bearer {session}"},
-                    json={"name": "cli", "scopes": scopes})
+                    json={"name": "cli"})
     return r.json()["key"]
 
 
@@ -112,7 +112,7 @@ def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     # Team uploads two bundles through the CLI; admin accepts.
     team = signup(client, "team@x.test")
     client.post(f"/v1/admin/users/{team['user']['id']}/role", headers=admin, json={"role": "team"})
-    run("login", "--key", api_key(client, team["token"], ["full"]))
+    run("login", "--key", api_key(client, team["token"]))
     out = run("bench", "upload", str(write_bundle(tmp_path / "pub", "libero-public")), "--visibility", "public")
     assert "pending_review" in out.output
     run("bench", "upload", str(write_bundle(tmp_path / "hid", "libero-hidden")), "--visibility", "private")
@@ -137,7 +137,7 @@ def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 
     # Miner: login, HF token, coldkey, deposit.
     miner = signup(client, "m@x.test")
-    run("login", "--key", api_key(client, miner["token"], ["challenge"]))
+    run("login", "--key", api_key(client, miner["token"]))
     assert "m@x.test" in run("whoami").output
     hub.tokens["hf_alice_readtoken"] = "alice"
     assert "alice" in run("hf", "set-token", "--token", "hf_alice_readtoken").output

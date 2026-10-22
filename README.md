@@ -57,8 +57,8 @@ udcli bench cache list | info | clear [id]
 - **Admins**: always.
 
 A bundle needs `manifest.yaml` with `id`, `name`, `version`, `category`, `model_families`, `format`,
-`description`. Optional: `robot` (for example `franka-panda`) and `robot_type` (`arm`, `bimanual`,
-`mobile_manipulator`, `humanoid` or `quadruped`). Versions are immutable.
+`description`. Optional: `robot` (for example `franka-panda`) and `robot_type` (any string, for example
+`arm` or `humanoid`). Versions are immutable.
 
 ## Other commands
 

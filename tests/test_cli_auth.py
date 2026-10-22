@@ -23,7 +23,7 @@ def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         seen["key"] = self.key
         seen["base"] = self.base
         if path == "/v1/auth/me":
-            return {"email": "a@b.test", "role": "user", "scopes": ["full"]}
+            return {"email": "a@b.test", "role": "user"}
         if path == "/v1/account/balance":
             return {"balance_rao": 0}
         return {"coldkey": "5Abc", "registered": False}
