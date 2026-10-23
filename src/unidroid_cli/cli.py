@@ -362,10 +362,10 @@ def challenge_list(all_: bool = typer.Option(False, "--all", help="Include upcom
     rows = api(require_key=False).get("/v1/challenges", params=None if all_ else {"status": "active"})
     if as_json:
         return emit_json(rows)
-    table = Table("id", "name", "brain", "robot", "period", "uploads close", "fee")
+    table = Table("id", "name", "status", "brain", "robot", "period", "uploads close", "fee")
     for c in rows:
-        table.add_row(c["id"], c["name"], brain_label(c.get("brain")), robots_label(c.get("robots")),
-                      c["current_period"], local_time(c["eval_start"]), tao(c["fee_rao"]))
+        table.add_row(c["id"], c["name"], c.get("status", ""), brain_label(c.get("brain")),
+                      robots_label(c.get("robots")), c["current_period"], local_time(c["eval_start"]), tao(c["fee_rao"]))
     console.print(table)
 
 
