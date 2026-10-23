@@ -69,7 +69,7 @@ A bundle needs `manifest.yaml` with `id`, `name`, `category`, `format`,
 
 ## Other commands
 
-`whoami`, `logout`, `account ledger|claim`, `account remove-coldkey`, `account api-keys list|create|revoke`, `hf status|remove`.
+`whoami`, `logout`, `account ledger|claim`, `account remove-coldkey`, `account api-keys list|create|revoke|delete`, `hf status|remove`.
 List commands accept `--json`.
 
 ## Development

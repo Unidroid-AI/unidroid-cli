@@ -314,8 +314,16 @@ def keys_create(name: str = typer.Option(...),
 
 @keys_app.command("revoke")
 def keys_revoke(key_id: int) -> None:
-    api().delete(f"/v1/account/api-keys/{key_id}")
+    """Stop a key from authenticating. It stays in the list until deleted."""
+    api().post(f"/v1/account/api-keys/{key_id}/revoke")
     console.print(f"Revoked API key {key_id}.")
+
+
+@keys_app.command("delete")
+def keys_delete(key_id: int) -> None:
+    """Revoke a key if it is still active, then remove it."""
+    api().delete(f"/v1/account/api-keys/{key_id}")
+    console.print(f"Deleted API key {key_id}.")
 
 
 # ------------------------------------------------------------------ Hugging Face
