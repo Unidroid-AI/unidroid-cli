@@ -101,15 +101,16 @@ def write_bundle(folder: Path, bench_id: str) -> Path:
     (folder / "scenes").mkdir(parents=True)
     (folder / "scenes" / "a.json").write_text("{}")
     (folder / "manifest.yaml").write_text(yaml.safe_dump({
-        "id": bench_id, "name": bench_id, "version": "1.0.0", "category": "manipulation",
-        "model_families": ["pi0.5"], "format": "libero", "description": "test",
+        "id": bench_id, "name": bench_id, "category": "manipulation",
+        "format": "libero", "description": "test",
         "robot": "franka-panda", "robot_type": "arm"}))
     return folder
 
 
 def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     client, hub, set_chain, platform = backend
-    admin = {"Authorization": f"Bearer {signup(client, ADMIN)['token']}"}
+    admin_signup = signup(client, ADMIN)
+    admin = {"Authorization": f"Bearer {admin_signup['token']}"}
 
     # Team uploads two bundles through the CLI; admin accepts.
     team = signup(client, "team@x.test")
@@ -119,26 +120,24 @@ def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert "pending_review" in out.output
     run("bench", "upload", str(write_bundle(tmp_path / "hid", "libero-hidden")), "--visibility", "private")
     assert "libero-hidden" in run("bench", "status").output
-    r = client.post("/v1/admin/benchmarks/libero-public/versions/1.0.0/accept", headers=admin,
+    r = client.post("/v1/admin/benchmarks/libero-public/accept", headers=admin,
                     json={"visibility": "public"})
     assert r.json()["state"] == "public_live"
 
-    # Team links a Nepher EnvHub environment; the bundle stays on (fake) EnvHub.
+    # An admin links a Nepher EnvHub environment; the bundle stays on (fake) EnvHub.
     from unidroid_backend.services.envhub import get_envhub
 
     bundle = tmp_path / "ft.zip"
     with zipfile.ZipFile(bundle, "w") as zf:
-        zf.writestr("manifest.yaml", "id: franka-tabletop-v13\nversion: '13'\n")
+        zf.writestr("manifest.yaml", "id: franka-tabletop-v13\nname: Franka tabletop\n"
+                    "category: manipulation\nformat: isaac-eval\ndescription: EnvHub scenes\nversion: '13'\n")
         zf.writestr("benchmark.yaml", "tasks: []\n")
     get_envhub().add("franka-tabletop-v13", bundle.read_bytes())
-    bench_yaml = tmp_path / "bench.yaml"
-    bench_yaml.write_text(yaml.safe_dump({
-        "id": "franka-tabletop", "name": "Franka tabletop", "version": "13", "category": "manipulation",
-        "model_families": ["pi0.5"], "format": "isaac-eval", "description": "EnvHub scenes"}))
-    out = run("bench", "link", "franka-tabletop-v13", "--manifest", str(bench_yaml), "--visibility", "public")
-    assert "Linked franka-tabletop@13 -> EnvHub franka-tabletop-v13: pending_review" in out.output
+    run("login", "--key", api_key(client, admin_signup["token"]))
+    out = run("bench", "link", "franka-tabletop-v13", "--visibility", "public")
+    assert "Linked franka-tabletop-v13 -> EnvHub franka-tabletop-v13: pending_review" in out.output
     assert "EnvHub" in run("bench", "status").output
-    r = client.post("/v1/admin/benchmarks/franka-tabletop/versions/13/accept", headers=admin,
+    r = client.post("/v1/admin/benchmarks/franka-tabletop-v13/accept", headers=admin,
                     json={"visibility": "public"})
     assert r.json()["state"] == "public_live"
 
@@ -147,15 +146,14 @@ def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     sched = {n: iso(now - timedelta(minutes=30) + timedelta(hours=i)) for i, n in enumerate(names)}
     public_eval = "num_episodes: 10\nseeds: [1]\n"
     r = client.post("/v1/admin/challenges", headers=admin, json={
-        "id": "pi05-s1", "name": "pi0.5 S1", "brain_id": "pi0.5-v0",
+        "id": "pi05-s1", "name": "pi0.5 S1", "brain_id": "pi0.5-v0", "simulation": "isaacsim",
         "task_repo": "https://github.com/unidroid/franka-tabletop",
         "eval_repo": "https://github.com/unidroid/franka-eval",
         "public_eval": public_eval, "private_eval": "num_episodes: 50\nseeds: [5]\n",
         "fee_base_rao": 100_000_000,
-        "benchmarks": [{"benchmark_id": "libero-public", "version": "1.0.0", "phase": "public"},
-                       {"benchmark_id": "libero-hidden", "version": "1.0.0", "phase": "private"}], **sched})
+        "benchmarks": [{"benchmark_id": "libero-public"}, {"benchmark_id": "libero-hidden"}], **sched})
     assert r.status_code == 200, r.text
-    client.post("/v1/admin/benchmarks/libero-hidden/versions/1.0.0/accept", headers=admin,
+    client.post("/v1/admin/benchmarks/libero-hidden/accept", headers=admin,
                 json={"visibility": "private", "challenge_id": "pi05-s1"})
 
     # Miner: login, HF token, coldkey, deposit.
@@ -208,7 +206,7 @@ def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 
     # BenchHub downloads: public ok (cached, sha-verified), private refused with the rule's reason.
     run("bench", "download", "libero-public")
-    assert (tmp_path / "home" / "bench-cache" / "libero-public" / "1.0.0" / "bundle" / "manifest.yaml").is_file()
+    assert (tmp_path / "home" / "bench-cache" / "libero-public" / "bundle" / "manifest.yaml").is_file()
     run("bench", "download", "libero-public")  # served from cache
     assert "libero-public" in run("bench", "cache", "list").output
     denied = run("bench", "download", "libero-hidden", ok=False)
@@ -216,13 +214,13 @@ def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert "cannot download" in run("bench", "info", "libero-hidden").output
 
     # EnvHub-linked bundles download the same way, through the API, with no Nepher key on this machine.
-    run("bench", "download", "franka-tabletop@13")
-    cached = tmp_path / "home" / "bench-cache" / "franka-tabletop" / "13"
+    run("bench", "download", "franka-tabletop-v13")
+    cached = tmp_path / "home" / "bench-cache" / "franka-tabletop-v13"
     assert (cached / "bundle" / "benchmark.yaml").is_file()
     assert json.loads((cached / "meta.json").read_text())["source"] == "envhub"
-    assert "source: EnvHub franka-tabletop-v13" in run("bench", "info", "franka-tabletop").output
-    listed = {b["id"]: b["latest"]["source"] for b in json.loads(run("bench", "list", "--json").output)}
-    assert listed["franka-tabletop"] == {"kind": "envhub", "envhub_env_id": "franka-tabletop-v13"}
+    assert "source: EnvHub franka-tabletop-v13" in run("bench", "info", "franka-tabletop-v13").output
+    listed = {b["id"]: b["source"] for b in json.loads(run("bench", "list", "--json").output)}
+    assert listed["franka-tabletop-v13"] == {"kind": "envhub", "envhub_env_id": "franka-tabletop-v13"}
     assert listed["libero-public"]["kind"] == "hosted"
 
     # Local eval wiring (dry run).

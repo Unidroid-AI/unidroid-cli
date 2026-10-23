@@ -402,6 +402,7 @@ def challenge_show(challenge_id: str, as_json: bool = typer.Option(False, "--jso
         console.print(f"  checkpoint    {brain.get('checkpoint_format') or '-'}; base {brain.get('base_checkpoint') or '-'}; "
                       f"actions {brain.get('action_space') or '-'}{dim}")
     console.print(f"  robot         {robots_label(c.get('robots'))}")
+    console.print(f"  simulation    {c.get('simulation') or '-'}")
     for f in ("contest_start", "submit_start", "eval_start", "review_start", "reward_start", "reward_end"):
         console.print(f"  {f:<14} {local_time(c[f])}")
     fee = c.get("fee_schedule") or {}
@@ -418,7 +419,7 @@ def challenge_show(challenge_id: str, as_json: bool = typer.Option(False, "--jso
     console.print(f"  private eval  {eval_summary(c.get('private_eval'), c.get('private_eval_revealed', False))}")
     console.print(f"  private sha   {c.get('private_eval_sha256', '-')}")
     for b in c.get("benchmarks", []):
-        console.print(f"  benchmark     {b['phase']}: {b['benchmark_id']}@{b['version']} - {b['access']['rule']}",
+        console.print(f"  benchmark     {b.get('visibility', '-')}: {b['id']} - {b['access']['rule']}",
                       markup=False)
 
 
@@ -548,32 +549,31 @@ def _access_line(v: dict) -> str:
 
 
 @bench_app.command("list")
-def bench_list(category: Optional[str] = None, model_family: Optional[str] = None,
+def bench_list(category: Optional[str] = None,
                robot_type: Optional[str] = typer.Option(None, help="robot type"),
                visibility: Optional[str] = typer.Option(None, help="public|private"),
                search: Optional[str] = None, as_json: bool = typer.Option(False, "--json")) -> None:
     """List BenchHub benchmarks."""
-    params = {k: v for k, v in {"category": category, "model_family": model_family, "robot_type": robot_type,
+    params = {k: v for k, v in {"category": category, "robot_type": robot_type,
                                 "visibility": visibility, "search": search}.items() if v}
     rows = api(require_key=False).get("/v1/benchmarks", params=params)
     if as_json:
         return emit_json(rows)
-    table = Table("id", "latest", "category", "robot", "families", "source", "visibility", "state", "you")
+    table = Table("id", "category", "robot", "source", "visibility", "state", "you")
     for b in rows:
-        v = b["latest"]
         robot = " ".join(x for x in (b.get("robot"), b.get("robot_type")) if x) or "-"
-        table.add_row(b["id"], v["version"], b["category"], robot, ",".join(b["model_families"]),
-                      bench.source_label(v), v["visibility"], v["state"],
-                      "yes" if v["access"]["can_download"] else "no")
+        table.add_row(b["id"], b["category"], robot,
+                      bench.source_label(b), b["visibility"], b["state"],
+                      "yes" if b["access"]["can_download"] else "no")
     console.print(table)
 
 
 @bench_app.command("info")
-def bench_info(bench_id: str, version: Optional[str] = typer.Option(None, "--version")) -> None:
+def bench_info(bench_id: str) -> None:
     """Visibility, active window and whether you can download it now."""
     client = api(require_key=False)
-    v = client.get(f"/v1/benchmarks/{bench_id}/versions/{version or 'latest'}")
-    console.print(f"[bold]{v['benchmark_id']}@{v['version']}[/bold]  {v['visibility']}  state={v['state']}")
+    v = client.get(f"/v1/benchmarks/{bench_id}")
+    console.print(f"[bold]{v['id']}[/bold]  {v['visibility']}  state={v['state']}")
     if v["visibility"] == "private":
         console.print(f"  active window: {local_time(v['active_from'])} -> {local_time(v['active_until'])}")
     console.print(f"  rule: {v['access']['rule']}")
@@ -583,7 +583,7 @@ def bench_info(bench_id: str, version: Optional[str] = typer.Option(None, "--ver
 
 
 @bench_app.command("download")
-def bench_download(refs: list[str] = typer.Argument(..., help="id or id@version"),
+def bench_download(refs: list[str] = typer.Argument(..., help="benchmark id"),
                    force: bool = typer.Option(False, "--force"),
                    cache_dir: Optional[Path] = typer.Option(None, "--cache-dir")) -> None:
     """Download (and cache) bundles. Private bundles only during their active window."""
@@ -602,42 +602,41 @@ def bench_upload(folder: Path, visibility: str = typer.Option(..., help="public|
         raise ApiError(400, "--visibility must be public or private")
     v = bench.upload(api(), folder, visibility, thumbnail,
                      progress=lambda done, total: console.print(f"  uploaded part {done}/{total}"))
-    console.print(f"[green]Uploaded[/green] {v['benchmark_id']}@{v['version']}: {v['state']}"
+    console.print(f"[green]Uploaded[/green] {v['id']}: {v['state']}"
                   + (f" ({v['review_note']})" if v.get("review_note") else ""))
 
 
 @bench_app.command("link")
 def bench_link(envhub_env_id: str = typer.Argument(..., help="Nepher EnvHub environment id"),
-               manifest: Path = typer.Option(..., "--manifest", help="BenchHub manifest.yaml (or its folder)"),
                visibility: str = typer.Option(..., help="public|private")) -> None:
-    """Register a Nepher EnvHub environment as a BenchHub version (team/admin only). An admin reviews it.
+    """Register a Nepher EnvHub environment as a benchmark (admin only).
 
-    The bundle stays on EnvHub. BenchHub pins its current sha256; you need no Nepher API key.
+    The bundle stays on EnvHub. Its manifest.yaml becomes the BenchHub record, and BenchHub pins
+    the current sha256. You need no Nepher API key.
     """
     if visibility not in ("public", "private"):
         raise ApiError(400, "--visibility must be public or private")
-    v = bench.link(api(), envhub_env_id, manifest, visibility)
-    console.print(f"[green]Linked[/green] {v['benchmark_id']}@{v['version']} -> EnvHub {envhub_env_id}: "
+    v = bench.link(api(), envhub_env_id, visibility)
+    console.print(f"[green]Linked[/green] {v['id']} -> EnvHub {envhub_env_id}: "
                   f"{v['state']}, sha256 {v['sha256'][:12]}")
 
 
 @bench_app.command("status")
 def bench_status(bench_id: Optional[str] = typer.Argument(None)) -> None:
     """Review status of your uploads."""
-    rows = [r for r in api().get("/v1/account/benchmark-uploads") if not bench_id or r["benchmark_id"] == bench_id]
-    table = Table("benchmark", "version", "source", "requested", "state", "window", "note")
+    rows = [r for r in api().get("/v1/account/benchmark-uploads") if not bench_id or r["id"] == bench_id]
+    table = Table("benchmark", "source", "requested", "state", "window", "note")
     for r in rows:
         window = f"{local_time(r['active_from'])} -> {local_time(r['active_until'])}" if r["active_from"] else ""
-        table.add_row(r["benchmark_id"], r["version"], bench.source_label(r), r["visibility"], r["state"], window,
-                      r["review_note"])
+        table.add_row(r["id"], bench.source_label(r), r["visibility"], r["state"], window, r["review_note"])
     console.print(table)
 
 
 @cache_app.command("list")
 def cache_list(cache_dir: Optional[Path] = typer.Option(None, "--cache-dir")) -> None:
-    table = Table("benchmark", "version", "size", "path")
+    table = Table("benchmark", "size", "path")
     for e in bench.cache_entries(config.bench_cache_dir(str(cache_dir) if cache_dir else None)):
-        table.add_row(e["benchmark_id"], e["version"], f"{e['disk_bytes'] / 1e6:.1f} MB", e["path"])
+        table.add_row(e["benchmark_id"], f"{e['disk_bytes'] / 1e6:.1f} MB", e["path"])
     console.print(table)
 
 
@@ -692,18 +691,16 @@ def eval_local(
     out_dir: Optional[Path] = typer.Option(None, "--out"),
     dry_run: bool = typer.Option(False, "--dry-run", help="Print the docker command only."),
 ) -> None:
-    """Run an evaluator image on the public benchmarks, with the challenge YAML mounted unchanged."""
+    """Run an evaluator image with the public eval config. Linked benchmarks are mounted for the image."""
     client = api()
     ch = pick_challenge(client, challenge)
     public_eval = ch.get("public_eval") or ""
     if not isinstance(public_eval, str) or not public_eval.strip():
         raise ApiError(400, f"{ch['id']} has no public evaluation to run locally")
-    public = [b for b in ch.get("benchmarks", []) if b["phase"] == "public"]
-    if not public:
-        raise ApiError(400, f"{ch['id']} has no public benchmarks to evaluate on")
+    public = list(ch.get("benchmarks") or [])
     if not image:
         raise ApiError(400, "pass --image; the challenge stores an eval repo, not a container image")
-    benches = {b["benchmark_id"]: bench.download(client, f"{b['benchmark_id']}@{b['version']}",
+    benches = {b["id"]: bench.download(client, b["id"],
                                                  config.bench_cache_dir()) for b in public}
     if path:
         model = path

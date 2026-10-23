@@ -36,7 +36,7 @@ def test_manifest_and_zip(tmp_path: Path):
     with pytest.raises(bench.BenchError, match="missing"):
         bench.read_manifest(folder)
     (folder / "manifest.yaml").write_text(
-        "id: x\nname: X\nversion: 1.0.0\ncategory: m\nmodel_families: [pi05]\nformat: libero\n"
+        "id: x\nname: X\ncategory: m\nformat: libero\n"
         "description: d\ncreated: 2026-01-01\n")
     (folder / "scenes" / "a.json").write_text("{}")
     m = bench.read_manifest(folder)
@@ -49,18 +49,13 @@ def test_manifest_and_zip(tmp_path: Path):
 
 
 def test_cache(tmp_path: Path):
-    d = tmp_path / "x" / "1.0.0"
+    d = tmp_path / "x"
     (d / "bundle").mkdir(parents=True)
-    (d / "meta.json").write_text(json.dumps({"benchmark_id": "x", "version": "1.0.0", "sha256": "s",
+    (d / "meta.json").write_text(json.dumps({"benchmark_id": "x", "sha256": "s",
                                              "size_bytes": 1}))
     assert bench.cache_entries(tmp_path)[0]["benchmark_id"] == "x"
     assert bench.cache_clear(tmp_path, "x") == 1
     assert bench.cache_entries(tmp_path) == []
-
-
-def test_parse_ref():
-    assert bench.parse_ref("libero") == ("libero", "latest")
-    assert bench.parse_ref("libero@1.2") == ("libero", "1.2")
 
 
 def test_source_label():
@@ -75,9 +70,9 @@ def test_manifest_file(tmp_path: Path):
     path = tmp_path / "bench.yaml"
     with pytest.raises(bench.BenchError, match="not found"):
         bench.read_manifest_file(path)
-    path.write_text("id: x\nname: X\nversion: '13'\ncategory: m\nmodel_families: [pi05]\nformat: isaac-eval\n"
+    path.write_text("id: x\nname: X\ncategory: m\nformat: isaac-eval\n"
                     "description: d\n")
-    assert bench.read_manifest_file(path)["version"] == "13"
+    assert bench.read_manifest_file(path)["id"] == "x"
     (tmp_path / "manifest.yaml").write_text(path.read_text())
     assert bench.read_manifest_file(tmp_path)["id"] == "x"
 

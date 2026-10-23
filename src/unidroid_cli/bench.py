@@ -14,16 +14,11 @@ import yaml
 from .http import Api, raw_client
 
 MANIFEST = "manifest.yaml"
-REQUIRED_KEYS = ("id", "name", "version", "category", "model_families", "format", "description")
+REQUIRED_KEYS = ("id", "name", "category", "format", "description")
 
 
 class BenchError(Exception):
     pass
-
-
-def parse_ref(ref: str) -> tuple[str, str]:
-    bench_id, _, version = ref.partition("@")
-    return bench_id, version or "latest"
 
 
 def source_label(v: dict) -> str:
@@ -43,16 +38,15 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def cached(cache_dir: Path, bench_id: str, version: str) -> Path | None:
-    meta = cache_dir / bench_id / version / "meta.json"
+def cached(cache_dir: Path, bench_id: str) -> Path | None:
+    meta = cache_dir / bench_id / "meta.json"
     return meta.parent if meta.is_file() else None
 
 
-def download(api: Api, ref: str, cache_dir: Path, force: bool = False) -> Path:
+def download(api: Api, bench_id: str, cache_dir: Path, force: bool = False) -> Path:
     """Download and extract a bundle; returns the extracted directory."""
-    bench_id, version = parse_ref(ref)
-    info = api.get(f"/v1/benchmarks/{bench_id}/versions/{version}/download")
-    target = cache_dir / bench_id / info["version"]
+    info = api.get(f"/v1/benchmarks/{bench_id}/download")
+    target = cache_dir / bench_id
     meta_path = target / "meta.json"
     if not force and meta_path.is_file():
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
@@ -76,7 +70,7 @@ def download(api: Api, ref: str, cache_dir: Path, force: bool = False) -> Path:
     shutil.rmtree(target / "bundle", ignore_errors=True)
     with zipfile.ZipFile(archive) as zf:
         zf.extractall(target / "bundle")
-    meta = {k: info[k] for k in ("benchmark_id", "version", "sha256", "size_bytes")}
+    meta = {k: info[k] for k in ("benchmark_id", "sha256", "size_bytes")}
     meta["source"] = info.get("source", "hosted")
     meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
     return target / "bundle"
@@ -98,10 +92,9 @@ def read_manifest_file(path: Path) -> dict:
     return json.loads(json.dumps(data, default=str))
 
 
-def link(api: Api, env_id: str, manifest_path: Path, visibility: str) -> dict:
-    """Register a Nepher EnvHub environment as a BenchHub version. The server pins its current bundle sha256."""
-    return api.post("/v1/benchmarks/links", json={
-        "manifest": read_manifest_file(manifest_path), "envhub_env_id": env_id, "visibility": visibility})
+def link(api: Api, env_id: str, visibility: str) -> dict:
+    """Register a Nepher EnvHub environment as a benchmark. The server reads its manifest.yaml and pins the sha256."""
+    return api.post("/v1/benchmarks/links", json={"envhub_env_id": env_id, "visibility": visibility})
 
 
 def make_zip(folder: Path, out: Path, thumbnail: Path | None = None) -> None:
@@ -134,12 +127,12 @@ def upload(api: Api, folder: Path, visibility: str, thumbnail: Path | None = Non
                     raise BenchError(f"upload of part {part['part_number']} failed: HTTP {resp.status_code}")
                 parts.append({"part_number": part["part_number"], "etag": resp.headers.get("ETag", "").strip('"')})
                 progress(len(parts), len(info["parts"]))
-        return api.post(f"/v1/benchmarks/uploads/{info['version_id']}/complete", json={"parts": parts})
+        return api.post(f"/v1/benchmarks/uploads/{info['benchmark_id']}/complete", json={"parts": parts})
 
 
 def cache_entries(cache_dir: Path) -> list[dict]:
     out = []
-    for meta in sorted(cache_dir.glob("*/*/meta.json")):
+    for meta in sorted(cache_dir.glob("*/meta.json")):
         data = json.loads(meta.read_text(encoding="utf-8"))
         size = sum(p.stat().st_size for p in meta.parent.rglob("*") if p.is_file())
         out.append({**data, "path": str(meta.parent / "bundle"), "disk_bytes": size})
