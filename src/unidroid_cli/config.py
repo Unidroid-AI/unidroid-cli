@@ -6,7 +6,8 @@ import json
 import os
 from pathlib import Path
 
-DEFAULT_API_URL = "https://api.unidroid.ai"
+# DEFAULT_API_URL = "https://api.unidroid.ai"
+DEFAULT_API_URL = "http://localhost:8000"
 
 
 def home() -> Path:
