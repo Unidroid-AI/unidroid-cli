@@ -20,6 +20,14 @@ def test_checks_rules():
     assert checks.check([], None, None) == ["missing required file matching 'config.json'"]
 
 
+def test_challenge_rules_follow_the_brain():
+    files = [("config.json", 1), ("src/Policy.PY", 1), ("w/model.PKL", 1)]
+    strict = checks.check(files, checks.challenge_rules({"brain": {"submission_code": False}}), None)
+    assert any("src/Policy.PY" in p for p in strict) and any("w/model.PKL" in p for p in strict)
+    lenient = checks.check(files, checks.challenge_rules({"brain": {"submission_code": True}}), None)
+    assert len(lenient) == 1 and "w/model.PKL" in lenient[0]
+
+
 def test_local_files_skip_git(tmp_path: Path):
     (tmp_path / ".git").mkdir()
     (tmp_path / ".git" / "HEAD").write_text("x")

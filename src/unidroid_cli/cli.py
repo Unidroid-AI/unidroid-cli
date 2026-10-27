@@ -472,7 +472,7 @@ def check_cmd(
 ) -> None:
     """Check required files, config schema and size."""
     ch = pick_challenge(api(require_key=False), challenge)
-    rules: dict = {}
+    rules = checks.challenge_rules(ch)
     if path:
         _report(checks.check(checks.local_files(path), rules, checks.local_config(path, rules)))
     elif hf_repo:
@@ -508,7 +508,7 @@ def submit(
     snap = hfrepo.resolve(hf_repo, revision, token)
     console.print(f"Pinned {hf_repo}@{revision} -> commit [bold]{snap.commit_sha}[/bold] "
                   f"({len(snap.files)} files, {snap.total_bytes / 1e9:.2f} GB)")
-    _report(_remote_problems(snap, {}, token))
+    _report(_remote_problems(snap, checks.challenge_rules(ch), token))
 
     terms = client.get("/v1/platform")["terms"]
     console.print(f"\n[bold]Publication terms[/bold] ({terms['id']}):\n{terms['text']}\n")
