@@ -20,7 +20,7 @@ from rich.console import Console
 from rich.table import Table
 from typer.core import TyperGroup
 
-from . import __version__, bench, checks, config, hfrepo, protocol, wallet
+from . import __version__, bench, checks, compare, config, hfrepo, protocol, wallet
 from .http import Api, ApiError
 
 console = Console()
@@ -88,6 +88,8 @@ app.add_typer(challenge_app, name="challenge")
 app.add_typer(bench_app, name="bench")
 bench_app.add_typer(cache_app, name="cache")
 app.add_typer(eval_app, name="eval")
+submissions_app = typer.Typer(help="Your submissions and what validators reported.", context_settings=_CONTEXT)
+app.add_typer(submissions_app, name="submissions")
 
 TAO = 1_000_000_000
 
@@ -534,18 +536,106 @@ def submit(
                   "until Review is done.")
 
 
-@app.command()
-def submissions(as_json: bool = typer.Option(False, "--json")) -> None:
-    """Your submissions."""
+def _summary_text(e: Optional[dict]) -> str:
+    if not e:
+        return "-"
+    if e["state"] != "counted":
+        return e["state"]
+    text = f"#{e['rank']} {e['score']:.4f} ({e['phase']})" if e["score"] is not None else f"waiting ({e['phase']})"
+    return text + (f", {e['problems']} failed" if e["problems"] else "")
+
+
+@submissions_app.callback(invoke_without_command=True)
+def submissions(ctx: typer.Context, as_json: bool = typer.Option(False, "--json")) -> None:
+    """Your submissions. `udcli submissions show <id>` shows every validator's result."""
+    if ctx.invoked_subcommand:
+        return
     rows = api().get("/v1/account/submissions")
     if as_json:
         return emit_json(rows)
-    table = Table("id", "challenge", "repo", "hotkey", "status", "fee", "submitted", "published")
+    published = any(s["published_repo"] for s in rows)
+    table = Table("id", "challenge", "repo", "hotkey", "status", "evaluation", "fee", "submitted",
+                  *(["published"] if published else []))
     for s in rows:
         table.add_row(str(s["id"]), s["challenge_id"], f"{s['hf_repo']}@{s['commit_sha'][:8]}", s["hotkey"][:10] + "...",
-                      s["status"] + (f" ({s['status_reason']})" if s["status_reason"] else ""), tao(s["fee_rao"]),
-                      local_time(s["submitted_at"]), s["published_repo"] or "")
+                      s["status"] + (f" ({s['status_reason']})" if s["status_reason"] else ""),
+                      _summary_text(s.get("evaluation")), tao(s["fee_rao"]),
+                      local_time(s["submitted_at"]), *([s["published_repo"] or ""] if published else []))
     console.print(table)
+
+
+def _validator_name(r: dict) -> str:
+    return r.get("name") or (f"uid {r['uid']}" if r.get("uid") is not None else r["hotkey"][:10] + "...")
+
+
+def _pct(x: Optional[float]) -> str:
+    return "-" if x is None else f"{x * 100:.0f}%"
+
+
+def _print_comparison(c: compare.Comparison) -> None:
+    console.print("\n[bold]Local run vs validators[/bold]")
+    if c.config == "different":
+        console.print("[yellow]Your run used a different eval config than validators; scores are not comparable.[/yellow]")
+    elif c.config == "unknown":
+        console.print("Config: no <run>/config/eval.yaml next to the results; cannot check it matched.")
+    else:
+        console.print("Config: [green]same public eval config as validators[/green]")
+    local = "-" if c.local_score is None else f"{c.local_score:.4f}"
+    platform = "-" if c.platform_score is None else f"{c.platform_score:.4f}"
+    gap = "" if c.gap is None else f"  (local {c.gap:+.4f})"
+    console.print(f"Score: local {local}, platform median {platform}{gap}", markup=False)
+    for name, score in c.validator_scores:
+        diff = "" if c.local_score is None else f"  ({c.local_score - score:+.4f})"
+        console.print(f"  {name}: {score:.4f}{diff}", markup=False)
+    if c.groups:
+        table = Table("benchmark", "task", "local", "validators", "gap", title="Success rate by benchmark")
+        for g in c.groups:
+            validators = ", ".join(_pct(v) for v in g.validators) or "-"
+            table.add_row(g.benchmark or "-", g.task or "-", _pct(g.local), validators,
+                          "-" if g.gap is None else f"{g.gap * 100:+.0f} pts")
+        console.print(table)
+
+
+@submissions_app.command("show")
+def submissions_show(
+    submission_id: int,
+    compare_path: Optional[Path] = typer.Option(
+        None, "--compare", help="results.json from `udcli eval local` (<run>/out/results.json) to compare."),
+    as_json: bool = typer.Option(False, "--json"),
+) -> None:
+    """Every validator's status, score and error on a submission, per phase, with the episode breakdown."""
+    data = api().get(f"/v1/submissions/{submission_id}")
+    if as_json:
+        return emit_json(data)
+    ev = data["evaluation"]
+    console.print(f"[bold]#{data['id']}[/bold] {data['hf_repo']}@{data['commit_sha'][:10]} on {ev['challenge_id']}  "
+                  f"[{ev['counted']['state']}] {ev['counted']['detail']}", markup=False)
+    if ev.get("note"):
+        console.print(f"[yellow]{ev['note']}[/yellow]")
+    for p in ev["phases"]:
+        score = "-" if p["score"] is None else f"{p['score']:.4f} (rank {p['rank']})"
+        running = ", running" if p["current"] else ""
+        console.print(f"\n[bold]{p['phase']} evaluation[/bold]{running}: score {score}, {p['validators']} validator(s), "
+                      f"{p['stake_share'] * 100:.0f}% of stake, waiting on {p['pending_validators']}")
+        if p.get("quorum_problem") and p["score"] is not None:
+            console.print(f"  below podium quorum: {p['quorum_problem']}", markup=False)
+        table = Table("validator", "status", "score", "evaluator", "config", "reported", "error")
+        for r in p["results"]:
+            evaluator = r.get("evaluator") or {}
+            cfg = "-" if not r.get("config_sha256") else "current" if r["config_sha256"] == p["config_sha256"] else "earlier"
+            table.add_row(_validator_name(r), r["status"], "-" if r["score"] is None else f"{r['score']:.4f}",
+                          f"{evaluator.get('name', '')} {evaluator.get('version', '')}".strip() or "-", cfg,
+                          local_time(r["created_at"]), r.get("error") or "")
+        if p["results"]:
+            console.print(table)
+        if not p["detail_visible"] and p["results"]:
+            console.print("  Per-benchmark results appear once the private config is revealed.")
+    if compare_path:
+        public = next((p for p in ev["phases"] if p["phase"] == "public"), None)
+        if public is None:
+            raise ApiError(400, f"{ev['challenge_id']} has no public evaluation to compare with")
+        local = json.loads(compare_path.read_text(encoding="utf-8"))
+        _print_comparison(compare.compare(local, public, compare.local_config_sha256(compare_path)))
 
 
 # ------------------------------------------------------------------ BenchHub
@@ -705,7 +795,7 @@ def eval_local(
     public_eval = ch.get("public_eval") or ""
     if not isinstance(public_eval, str) or not public_eval.strip():
         raise ApiError(400, f"{ch['id']} has no public evaluation to run locally")
-    public = list(ch.get("benchmarks") or [])
+    public = [b for b in ch.get("benchmarks") or [] if b.get("visibility") == "public"]
     if not image:
         raise ApiError(400, "pass --image; the challenge stores an eval repo, not a container image")
     benches = {b["id"]: bench.download(client, b["id"],
@@ -725,7 +815,8 @@ def eval_local(
     cfg = out / "config"
     (out / "out").mkdir(parents=True, exist_ok=True)
     cfg.mkdir(parents=True, exist_ok=True)
-    (cfg / "eval.yaml").write_text(public_eval, encoding="utf-8")
+    # Bytes, not text: the config sha256 must match the platform's on Windows too.
+    (cfg / "eval.yaml").write_bytes(public_eval.encode("utf-8"))
     cmds = [docker_command(image, model, benches, out / "out", cfg, gpus, None)]
     for cmd in cmds:
         typer.echo(subprocess.list2cmdline(cmd) if os.name == "nt" else shlex.join(cmd))
@@ -743,6 +834,8 @@ def eval_local(
         raise ApiError(1, f"evaluator failed (exit code {code}); see the output above")
     results = json.loads(results_path.read_text(encoding="utf-8"))
     console.print(f"[green]Score {results.get('score')}[/green]  metrics={results.get('metrics')}  ({results_path})")
+    console.print(f"Compare with validators: udcli submissions show <submission-id> --compare {results_path}",
+                  markup=False)
 
 
 def main() -> None:

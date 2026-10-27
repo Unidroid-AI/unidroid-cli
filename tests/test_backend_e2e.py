@@ -10,6 +10,7 @@ import zipfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import httpx
 import pytest
 import yaml
 
@@ -29,6 +30,17 @@ def make_signer(seed: bytes | None = None) -> wallet.Signer:
 
     pair = sr25519.pair_from_seed(seed or secrets.token_bytes(32))
     return wallet.Signer(ss58_encode(pair[0]), lambda msg: sr25519.sign(pair, msg).hex())
+
+
+class _BufferedTransport(httpx.BaseTransport):
+    """Starlette's test transport returns a response stream httpx.Client does not accept; buffer it."""
+
+    def __init__(self, inner: httpx.BaseTransport):
+        self.inner = inner
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        resp = self.inner.handle_request(request)
+        return httpx.Response(resp.status_code, headers=resp.headers, content=resp.read(), request=request)
 
 
 def iso(dt: datetime) -> str:
@@ -61,7 +73,7 @@ def backend(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
                hf.get_hf, storage.get_storage, envhub.get_envhub):
         fn.cache_clear()
     with TestClient(create_app()) as client:
-        monkeypatch.setattr(http, "TRANSPORT", client._transport)
+        monkeypatch.setattr(http, "TRANSPORT", _BufferedTransport(client._transport))
         monkeypatch.setattr(cli.console, "width", 300)
         monkeypatch.setattr(cli.err, "width", 300)
 
@@ -150,7 +162,7 @@ def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
         "task_repo": "https://github.com/unidroid/franka-tabletop",
         "eval_repo": "https://github.com/unidroid/franka-eval",
         "public_eval": public_eval, "private_eval": "num_episodes: 50\nseeds: [5]\n",
-        "fee_base_rao": 100_000_000,
+        "fee_base_rao": 100_000_000, "status": "active",
         "benchmarks": [{"benchmark_id": "libero-public"}, {"benchmark_id": "libero-hidden"}], **sched})
     assert r.status_code == 200, r.text
     client.post("/v1/admin/benchmarks/libero-hidden/accept", headers=admin,
@@ -199,6 +211,19 @@ def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert "Submitted" in out.output and "0.1000 TAO" in out.output
     assert "accepted" in run("submissions").output
     assert "0.9000 TAO" in run("account", "balance").output
+    sub_id = json.loads(run("submissions", "--json").output)[0]["id"]
+    shown = run("submissions", "show", str(sub_id)).output
+    assert "[counted]" in shown and "public evaluation, running: score -" in shown
+    run_dir = tmp_path / "local-run"
+    (run_dir / "out").mkdir(parents=True)
+    (run_dir / "config").mkdir()
+    (run_dir / "config" / "eval.yaml").write_bytes(public_eval.encode())
+    (run_dir / "out" / "results.json").write_text(json.dumps({
+        "schema_version": 1, "score": 0.5, "episodes": [{"benchmark": "libero-public", "success": True},
+                                                        {"benchmark": "libero-public", "success": False}]}))
+    compared = run("submissions", "show", str(sub_id), "--compare", str(run_dir / "out" / "results.json")).output
+    assert "same public eval config as validators" in compared and "Score: local 0.5000" in compared
+    assert "libero-public" in compared and "50%" in compared
 
     # A replayed / closed-window submission surfaces the server's reason.
     bad = run("submit", "--hf-repo", "alice/pi05", "--revision", sha, "--challenge", "nope", "--yes", ok=False)

@@ -30,12 +30,18 @@ udcli eval local --challenge pi05-libero-s1 --hf-repo you/pi05-libero   # docker
 udcli submit --challenge pi05-libero-s1 --hf-repo you/pi05-libero --revision main \
              --wallet-name miner --wallet-hotkey default
 udcli submissions
+udcli submissions show 42                     # each validator's status, score, error; episodes by benchmark
+udcli submissions show 42 --compare udcli-eval-pi05-libero-s1-<ts>/out/results.json
 udcli challenge leaderboard pi05-libero-s1
 ```
 
 `--api-key` and `--api-url` work on every command, before or after the subcommand. They apply only to
 that run, so you can use another account without `udcli login` and without replacing the saved key.
 `UNIDROID_API_KEY` does the same when the flag is omitted.
+
+`eval local` runs the public eval config on the challenge's public benchmarks in the validator sandbox.
+`submissions show --compare` puts that local `results.json` next to what validators reported: the score, the
+success rate per benchmark and task, and whether your run used the same eval config (by sha256).
 
 `submit` pins the revision to a commit SHA, hashes the manifest, shows terms and fee, and signs with
 your **hotkey**. Keep that commit available and unchanged until Review ends, or you're disqualified.
