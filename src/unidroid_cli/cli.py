@@ -583,7 +583,7 @@ def _print_comparison(c: compare.Comparison) -> None:
     local = "-" if c.local_score is None else f"{c.local_score:.4f}"
     platform = "-" if c.platform_score is None else f"{c.platform_score:.4f}"
     gap = "" if c.gap is None else f"  (local {c.gap:+.4f})"
-    console.print(f"Score: local {local}, platform median {platform}{gap}", markup=False)
+    console.print(f"Score: local {local}, platform score {platform}{gap}", markup=False)
     for name, score in c.validator_scores:
         diff = "" if c.local_score is None else f"  ({c.local_score - score:+.4f})"
         console.print(f"  {name}: {score:.4f}{diff}", markup=False)
@@ -616,9 +616,7 @@ def submissions_show(
         score = "-" if p["score"] is None else f"{p['score']:.4f} (rank {p['rank']})"
         running = ", running" if p["current"] else ""
         console.print(f"\n[bold]{p['phase']} evaluation[/bold]{running}: score {score}, {p['validators']} validator(s), "
-                      f"{p['stake_share'] * 100:.0f}% of stake, waiting on {p['pending_validators']}")
-        if p.get("quorum_problem") and p["score"] is not None:
-            console.print(f"  below podium quorum: {p['quorum_problem']}", markup=False)
+                      f"waiting on {p['pending_validators']}")
         table = Table("validator", "status", "score", "evaluator", "config", "reported", "error")
         for r in p["results"]:
             evaluator = r.get("evaluator") or {}
