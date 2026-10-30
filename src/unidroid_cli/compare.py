@@ -4,21 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
-
-
-def episode_groups(results: dict) -> dict[tuple[str, str], tuple[int, int]]:
-    """(benchmark, task) -> (episodes, successes). Same grouping as the platform's breakdown."""
-    out: dict[tuple[str, str], list[int]] = {}
-    for ep in results.get("episodes") or []:
-        if not isinstance(ep, dict):
-            continue
-        key = (str(ep.get("benchmark") or ""), str(ep.get("task") or ""))
-        g = out.setdefault(key, [0, 0])
-        g[0] += 1
-        g[1] += ep.get("success") is True
-    return {k: (v[0], v[1]) for k, v in out.items()}
 
 
 def local_config_sha256(results_path: Path) -> str | None:
@@ -27,27 +14,28 @@ def local_config_sha256(results_path: Path) -> str | None:
     return hashlib.sha256(cfg.read_bytes()).hexdigest() if cfg.is_file() else None
 
 
-@dataclass
-class GroupRow:
-    benchmark: str
-    task: str
-    local: float | None
-    validators: list[float] = field(default_factory=list)
+def _number(value) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    return float(value)
 
-    @property
-    def gap(self) -> float | None:
-        if self.local is None or not self.validators:
-            return None
-        return self.local - sum(self.validators) / len(self.validators)
+
+@dataclass
+class ValidatorRow:
+    name: str
+    score: float
+    success_rate: float | None
+    episodes: int | None
 
 
 @dataclass
 class Comparison:
     local_score: float | None
+    local_success_rate: float | None
+    local_episodes: int | None
     platform_score: float | None
-    validator_scores: list[tuple[str, float]]
+    validators: list[ValidatorRow]
     config: str  # same | different | unknown
-    groups: list[GroupRow]
 
     @property
     def gap(self) -> float | None:
@@ -56,29 +44,21 @@ class Comparison:
         return self.local_score - self.platform_score
 
 
-def _rate(episodes: int, successes: int) -> float:
-    return successes / episodes if episodes else 0.0
-
-
 def compare(local: dict, phase: dict, local_sha: str | None) -> Comparison:
     """``phase`` is one entry of ``evaluation.phases`` from GET /v1/submissions/{id}."""
-    score = local.get("score")
-    local_score = float(score) if isinstance(score, (int, float)) and not isinstance(score, bool) \
-        and math.isfinite(score) else None
+    metrics = local.get("metrics") if isinstance(local.get("metrics"), dict) else {}
+    episodes = _number(metrics.get("episodes"))
     scored = [r for r in phase.get("results") or [] if r.get("status") == "scored" and r.get("score") is not None]
-    names = [(r.get("name") or (f"uid {r['uid']}" if r.get("uid") is not None else r["hotkey"][:10]), float(r["score"]))
-             for r in scored]
+    rows = []
+    for r in scored:
+        name = r.get("name") or (f"uid {r['uid']}" if r.get("uid") is not None else r["hotkey"][:10])
+        m = r.get("metrics") or {}
+        count = _number(m.get("episodes"))
+        rows.append(ValidatorRow(name, float(r["score"]), _number(m.get("success_rate")),
+                                 int(count) if count is not None else None))
     if local_sha is None:
         config = "unknown"
     else:
         config = "same" if local_sha == phase.get("config_sha256") else "different"
-
-    rows: dict[tuple[str, str], GroupRow] = {}
-    for key, (n, s) in episode_groups(local).items():
-        rows[key] = GroupRow(key[0], key[1], _rate(n, s))
-    for r in scored:
-        for g in r.get("breakdown") or []:
-            key = (g.get("benchmark") or "", g.get("task") or "")
-            rows.setdefault(key, GroupRow(key[0], key[1], None)).validators.append(float(g.get("success_rate") or 0.0))
-    groups = sorted(rows.values(), key=lambda g: (g.benchmark, g.task))
-    return Comparison(local_score, phase.get("score"), names, config, groups)
+    return Comparison(_number(local.get("score")), _number(metrics.get("success_rate")),
+                      int(episodes) if episodes is not None else None, phase.get("score"), rows, config)

@@ -219,11 +219,10 @@ def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     (run_dir / "config").mkdir()
     (run_dir / "config" / "eval.yaml").write_bytes(public_eval.encode())
     (run_dir / "out" / "results.json").write_text(json.dumps({
-        "schema_version": 1, "score": 0.5, "episodes": [{"benchmark": "libero-public", "success": True},
-                                                        {"benchmark": "libero-public", "success": False}]}))
+        "schema_version": 1, "score": 0.5, "metrics": {"success_rate": 0.5, "episodes": 2}}))
     compared = run("submissions", "show", str(sub_id), "--compare", str(run_dir / "out" / "results.json")).output
     assert "same public eval config as validators" in compared and "Score: local 0.5000" in compared
-    assert "libero-public" in compared and "50%" in compared
+    assert "Local run: success rate 50%, 2 episodes" in compared
 
     # A replayed / closed-window submission surfaces the server's reason.
     bad = run("submit", "--hf-repo", "alice/pi05", "--revision", sha, "--challenge", "nope", "--yes", ok=False)

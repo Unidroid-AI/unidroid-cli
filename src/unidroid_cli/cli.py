@@ -584,16 +584,14 @@ def _print_comparison(c: compare.Comparison) -> None:
     platform = "-" if c.platform_score is None else f"{c.platform_score:.4f}"
     gap = "" if c.gap is None else f"  (local {c.gap:+.4f})"
     console.print(f"Score: local {local}, platform score {platform}{gap}", markup=False)
-    for name, score in c.validator_scores:
-        diff = "" if c.local_score is None else f"  ({c.local_score - score:+.4f})"
-        console.print(f"  {name}: {score:.4f}{diff}", markup=False)
-    if c.groups:
-        table = Table("benchmark", "task", "local", "validators", "gap", title="Success rate by benchmark")
-        for g in c.groups:
-            validators = ", ".join(_pct(v) for v in g.validators) or "-"
-            table.add_row(g.benchmark or "-", g.task or "-", _pct(g.local), validators,
-                          "-" if g.gap is None else f"{g.gap * 100:+.0f} pts")
-        console.print(table)
+    if c.local_success_rate is not None or c.local_episodes is not None:
+        episodes = "-" if c.local_episodes is None else str(c.local_episodes)
+        console.print(f"Local run: success rate {_pct(c.local_success_rate)}, {episodes} episodes", markup=False)
+    for v in c.validators:
+        diff = "" if c.local_score is None else f"  ({c.local_score - v.score:+.4f})"
+        episodes = "-" if v.episodes is None else str(v.episodes)
+        console.print(f"  {v.name}: {v.score:.4f}{diff}, success rate {_pct(v.success_rate)}, {episodes} episodes",
+                      markup=False)
 
 
 @submissions_app.command("show")
@@ -603,7 +601,7 @@ def submissions_show(
         None, "--compare", help="results.json from `udcli eval local` (<run>/out/results.json) to compare."),
     as_json: bool = typer.Option(False, "--json"),
 ) -> None:
-    """Every validator's status, score and error on a submission, per phase, with the episode breakdown."""
+    """Every validator's status, score and error on a submission, per phase, with its success rate and episode count."""
     data = api().get(f"/v1/submissions/{submission_id}")
     if as_json:
         return emit_json(data)
@@ -617,17 +615,20 @@ def submissions_show(
         running = ", running" if p["current"] else ""
         console.print(f"\n[bold]{p['phase']} evaluation[/bold]{running}: score {score}, {p['validators']} validator(s), "
                       f"waiting on {p['pending_validators']}")
-        table = Table("validator", "status", "score", "evaluator", "config", "reported", "error")
+        table = Table("validator", "status", "score", "success rate", "episodes", "evaluator", "config", "reported", "error")
         for r in p["results"]:
             evaluator = r.get("evaluator") or {}
+            metrics = r.get("metrics") or {}
             cfg = "-" if not r.get("config_sha256") else "current" if r["config_sha256"] == p["config_sha256"] else "earlier"
             table.add_row(_validator_name(r), r["status"], "-" if r["score"] is None else f"{r['score']:.4f}",
+                          _pct(metrics.get("success_rate")),
+                          "-" if metrics.get("episodes") is None else str(int(metrics["episodes"])),
                           f"{evaluator.get('name', '')} {evaluator.get('version', '')}".strip() or "-", cfg,
                           local_time(r["created_at"]), r.get("error") or "")
         if p["results"]:
             console.print(table)
         if not p["detail_visible"] and p["results"]:
-            console.print("  Per-benchmark results appear once the private config is revealed.")
+            console.print("  Success rate and episodes appear once the private config is revealed.")
     if compare_path:
         public = next((p for p in ev["phases"] if p["phase"] == "public"), None)
         if public is None:
