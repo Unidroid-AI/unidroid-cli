@@ -47,6 +47,32 @@ success rate and episode count, and whether your run used the same eval config (
 your **hotkey**. Keep that commit available and unchanged until Review ends, or you're disqualified.
 Winners are copied to Unidroid's HF org before payout.
 
+## Bundle submissions
+
+Challenges whose brain takes bundles (`udcli challenge show` prints the submission mode) take a folder:
+`agent.yaml`, `brain/`, `train/`, optional `tests/` and `docs/`, and `weights/`. Weights go to your own
+Hugging Face repo; the rest goes to Unidroid as one deterministic ZIP. `agent.yaml` lists the sha256 of every
+file under `weights/`, and the hotkey signs those hashes with the ZIP's hash.
+
+```bash
+udcli agent hash --path ./my-submission            # (re)write the weights: block of agent.yaml
+udcli agent hash --path ./my-submission --check    # verify only
+udcli check --path ./my-submission --challenge pi05-franka-s1
+udcli hf push --path ./my-submission --hf-repo you/pi05-weights   # optional: push weights/ on its own
+udcli submit --path ./my-submission --hf-repo you/pi05-weights --challenge pi05-franka-s1 \
+             --hf-read-token hf_read_... --wallet-name miner --wallet-hotkey default
+udcli submissions resume <upload-id>               # finish an interrupted upload (24 hours)
+```
+
+`submit --path` pushes `weights/` with your local write token (`--hf-token`, `HF_TOKEN` or `hf auth login`;
+it never leaves your machine), creating a private repo when missing and skipping the push when `main` already
+holds the same files. It then pins the commit, compares it with `agent.yaml`, builds the ZIP and uploads it.
+`--skip-upload --revision <sha>` uses weights you pushed yourself, `--write-hashes` rewrites stale hashes
+without asking. `--hf-read-token` (or `UNIDROID_HF_READ_TOKEN`; default: the token saved with `hf set-token`)
+is what validators receive: it must belong to the repo owner and must not be able to write. The fee is charged
+when the upload completes. `.DS_Store`, `Thumbs.db`, swap and backup files, `.cache/`, `.git/` and
+`__pycache__/` are never hashed or uploaded; any other dot file under `weights/` is refused.
+
 ## BenchHub
 
 ```bash

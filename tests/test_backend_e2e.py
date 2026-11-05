@@ -57,6 +57,7 @@ def backend(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         "UNIDROID_EMAIL_BACKEND": "console", "UNIDROID_CHAIN_BACKEND": "dev",
         "UNIDROID_DEV_CHAIN_FILE": str(chain_file),
         "UNIDROID_LOCAL_STORAGE_DIR": str(tmp_path / "storage"),
+        "UNIDROID_LOCAL_SUBMISSIONS_DIR": str(tmp_path / "submissions"),
         "UNIDROID_ENVHUB_BACKEND": "fake", "UNIDROID_ENVHUB_FAKE_DIR": str(tmp_path / "envhub"),
         "UNIDROID_PUBLISH_WORK_DIR": str(tmp_path / "publish"), "UNIDROID_PUBLIC_URL": "http://testserver",
         "UNIDROID_BOOTSTRAP_ADMIN_EMAIL": ADMIN, "UNIDROID_PLATFORM_ADDRESS": platform,
@@ -70,7 +71,7 @@ def backend(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     from unidroid_backend.services import chain, envhub, hf, storage
 
     for fn in (config.get_settings, db.get_engine, db.get_sessionmaker, security._fernet, chain.get_chain,
-               hf.get_hf, storage.get_storage, envhub.get_envhub):
+               hf.get_hf, storage.get_storage, storage.get_submission_storage, envhub.get_envhub):
         fn.cache_clear()
     with TestClient(create_app()) as client:
         monkeypatch.setattr(http, "TRANSPORT", _BufferedTransport(client._transport))

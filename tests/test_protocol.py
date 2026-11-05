@@ -1,3 +1,4 @@
+import hashlib
 import json
 from pathlib import Path
 
@@ -27,6 +28,18 @@ def test_submission_payload_and_canonical_json():
         manifest_hash=p["manifest_hash"], nonce=p["nonce"], timestamp=p["timestamp"])
     assert built == p
     assert protocol.canonical_json(built) == sub["canonical_utf8"].encode()
+
+
+def test_bundle_vectors():
+    w = VECTORS["weights_digest"]
+    assert protocol.weights_digest(w["weights"]) == w["digest"]
+    b = VECTORS["bundle"]
+    data = protocol.bundle_zip({k: v.encode() for k, v in b["files_utf8"].items()})
+    assert hashlib.sha256(data).hexdigest() == b["zip_sha256"] and len(data) == b["zip_size"]
+    p = VECTORS["bundle_submission"]["payload"]
+    built = protocol.bundle_submission_payload(**{k: p[k] for k in p if k not in ("type", "terms")})
+    assert built == p
+    assert protocol.canonical_json(built) == VECTORS["bundle_submission"]["canonical_utf8"].encode()
 
 
 def test_reference_signature_verifies():

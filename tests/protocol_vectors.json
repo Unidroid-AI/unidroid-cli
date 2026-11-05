@@ -36,7 +36,42 @@
       "timestamp": 1767225600
     },
     "canonical_utf8": "{\"challenge_id\":\"pi05-libero-s1\",\"commit_sha\":\"0123456789abcdef0123456789abcdef01234567\",\"hf_repo\":\"alice/pi05-libero\",\"hotkey\":\"5CcyqxXnJucaCnQQvvUg5EPzj1uoNAxACZvzArHw5aVDvgNH\",\"manifest_hash\":\"cd284d9d9f56cbd8b7865a84b46a95bf4c03c9b9d995d26759eb4f21476369b3\",\"nonce\":\"7f3c9a0e5b2d4c18\",\"terms\":\"unidroid.publish-winners.v1\",\"timestamp\":1767225600,\"type\":\"unidroid.submission.v1\"}",
-    "signature_hex": "1ec93c2c54317e015eb512cb6cfde83c9a29e32ec5cc35094cbd7bbc6632896ef855624f637946c984721446f454d955e79d813d23bd3f149f5ecdead3cdf982"
+    "signature_hex": "5e66093c8c3d188f275cd5124ce6ed20e7fa16ba8efbdd0adc798cbca03b3c3e822c806eda9d3aa43c6dbba581146bdd5a0623055cd67be6aca686486d56b784"
+  },
+  "weights_digest": {
+    "weights": {
+      "params/_METADATA": "199d84aacb8cdbe4371c50100ed6d0cbc48bb137c645e9cf897de5293ad5e54b",
+      "assets/droid/norm_stats.json": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "digest": "bcb3ea37aa288bb52878c4502ccb88c83778d5b5c51cda231a41f24fd910ccef"
+  },
+  "bundle": {
+    "files_utf8": {
+      "agent.yaml": "entry: policy:Brain\nhorizon: 15\naction_dim: 8\nweights:\n  assets/droid/norm_stats.json: 44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a\n  params/_METADATA: 199d84aacb8cdbe4371c50100ed6d0cbc48bb137c645e9cf897de5293ad5e54b\n",
+      "brain/policy.py": "class Brain:\n    pass\n",
+      "train/README.md": "# Fine-tuning\n"
+    },
+    "zip_sha256": "30df3254fc92d6f9b3fc49e8225351d3781c1acdfdc605c1da33e8e882e6825f",
+    "zip_size": 603
+  },
+  "bundle_submission": {
+    "payload": {
+      "type": "unidroid.submission.v2",
+      "challenge_id": "pi05-tabletop-s1",
+      "hotkey": "5CcyqxXnJucaCnQQvvUg5EPzj1uoNAxACZvzArHw5aVDvgNH",
+      "hf_repo": "alice/pi05-weights",
+      "commit_sha": "89abcdef0123456789abcdef0123456789abcdef",
+      "manifest_hash": "bcb3ea37aa288bb52878c4502ccb88c83778d5b5c51cda231a41f24fd910ccef",
+      "bundle_sha256": "30df3254fc92d6f9b3fc49e8225351d3781c1acdfdc605c1da33e8e882e6825f",
+      "bundle_size": 603,
+      "agent_yaml_sha256": "9e32ccb807bb8198379f8332907dd0924f7764d6e261ba8b8bd737e35d7796df",
+      "weights_digest": "bcb3ea37aa288bb52878c4502ccb88c83778d5b5c51cda231a41f24fd910ccef",
+      "terms": "unidroid.publish-winners.v1",
+      "nonce": "5e0c7a91d2b84f36",
+      "timestamp": 1767225600
+    },
+    "canonical_utf8": "{\"agent_yaml_sha256\":\"9e32ccb807bb8198379f8332907dd0924f7764d6e261ba8b8bd737e35d7796df\",\"bundle_sha256\":\"30df3254fc92d6f9b3fc49e8225351d3781c1acdfdc605c1da33e8e882e6825f\",\"bundle_size\":603,\"challenge_id\":\"pi05-tabletop-s1\",\"commit_sha\":\"89abcdef0123456789abcdef0123456789abcdef\",\"hf_repo\":\"alice/pi05-weights\",\"hotkey\":\"5CcyqxXnJucaCnQQvvUg5EPzj1uoNAxACZvzArHw5aVDvgNH\",\"manifest_hash\":\"bcb3ea37aa288bb52878c4502ccb88c83778d5b5c51cda231a41f24fd910ccef\",\"nonce\":\"5e0c7a91d2b84f36\",\"terms\":\"unidroid.publish-winners.v1\",\"timestamp\":1767225600,\"type\":\"unidroid.submission.v2\",\"weights_digest\":\"bcb3ea37aa288bb52878c4502ccb88c83778d5b5c51cda231a41f24fd910ccef\"}",
+    "signature_hex": "fe64febfaefcb445189cba0b3da47d0be5804cb6d4e8e0413415476d8663e90919282b908906dbeafa53f3091b31592d0aefbc32c2f047bf1786845df6107084"
   },
   "request": {
     "method": "POST",
@@ -45,6 +80,6 @@
     "nonce": "a1b2c3d4",
     "body_utf8": "{\"submission_id\":1}",
     "message_utf8": "POST\n/v1/validator/results\n1767225600\na1b2c3d4\n4ee3cc156abbacae79e8191c483239ba69d27be9dfd3eb44c4b5734396d61b41",
-    "signature_hex": "6ee3b1b4bcd624e4f546837cd9d6c36a2d4bc7b279e248d85398528aad2a50373a5f1ac4d132576e563e183c582a20c792c8bf80a2afacd9bde812b7c31fa589"
+    "signature_hex": "de38634ead0563aa76f9ef34539d8f696b37de1e4873ffc9d0c536734f4b0f75eb353bbb87d0d3f23a932ab15988c17fde67897a4f00a1e8abab2f13972c5a87"
   }
 }
