@@ -21,7 +21,7 @@ from .._common import (api, console, emit_json, group, hash_progress, local_time
                        remote_problems, report, submission_mode, tao)
 from ..http import Api, ApiError
 
-app = group("Your entries, in order: hash, push, check, eval, create, then list and show.")
+app = group("Your entries, in order: hash, push, check, eval, submit, then list and show.")
 
 
 # ------------------------------------------------------------------ prepare a submission folder
@@ -30,7 +30,7 @@ def _check_submission_folder(path: Path, ch: dict | None, *, hash_weights: bool 
     report_ = agent.check(path, hash_weights_too=hash_weights, progress=hash_progress)
     if ch is not None and submission_mode(ch) != "bundle":
         report_.problems.append(f"{ch['id']} takes Hugging Face submissions, not brain-comm bundles: "
-                                "use `udcli submission create --hf-repo`")
+                                "use `udcli submission submit --hf-repo`")
     for name in report_.skipped:
         console.print(f"[yellow]not in the bundle:[/yellow] {name}", highlight=False)
     if report_.bundle:
@@ -208,7 +208,7 @@ def submission_eval(
                   markup=False)
 
 
-# ------------------------------------------------------------------ create
+# ------------------------------------------------------------------ submit
 
 def _terms_and_fee(client: Api, ch: dict, yes: bool) -> None:
     terms = client.get("/v1/platform")["terms"]
@@ -234,8 +234,8 @@ def _open_challenge(client: Api, challenge: str | None) -> dict:
     return ch
 
 
-@app.command("create")
-def submission_create(
+@app.command("submit")
+def submission_submit(
     hf_repo: str = typer.Option(..., "--hf-repo", help="owner/name on Hugging Face."),
     revision: str = typer.Option("main", "--revision", help="Branch, tag or commit; pinned to a commit SHA."),
     challenge: Optional[str] = typer.Option(None, "--challenge"),
@@ -407,7 +407,7 @@ def _submit_bundle(client: Api, ch: dict, path: Path, hf_repo: str, revision: st
 
 @app.command("resume")
 def submission_resume(upload_id: str) -> None:
-    """Finish an interrupted `udcli submission create --path` upload (within 24 hours of starting it)."""
+    """Finish an interrupted `udcli submission submit --path` upload (within 24 hours of starting it)."""
     client = api()
     state_file = _uploads_dir() / f"{upload_id}.json"
     if not state_file.is_file():

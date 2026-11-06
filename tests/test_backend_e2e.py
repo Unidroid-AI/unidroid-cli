@@ -208,7 +208,7 @@ def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert "hidden until Reward" in shown and "seeds: [5]" not in shown
     assert "github.com/unidroid/franka-tabletop" in shown
     assert "All checks passed" in run("submission", "check", "--hf-repo", "alice/pi05", "--revision", sha).output
-    out = run("submission", "create", "--hf-repo", "alice/pi05", "--revision", sha, "--yes")
+    out = run("submission", "submit", "--hf-repo", "alice/pi05", "--revision", sha, "--yes")
     assert "Submitted" in out.output and "0.1000 TAO" in out.output
     assert "accepted" in run("submission", "list").output
     assert "0.9000 TAO" in run("account", "balance").output
@@ -226,7 +226,7 @@ def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert "Local run: success rate 50%, 2 episodes" in compared
 
     # A replayed / closed-window submission surfaces the server's reason.
-    bad = run("submission", "create", "--hf-repo", "alice/pi05", "--revision", sha, "--challenge", "nope", "--yes", ok=False)
+    bad = run("submission", "submit", "--hf-repo", "alice/pi05", "--revision", sha, "--challenge", "nope", "--yes", ok=False)
     assert isinstance(bad.exception, http.ApiError) and bad.exception.status == 404
 
     # BenchHub downloads: public ok (cached, sha-verified), private refused with the rule's reason.

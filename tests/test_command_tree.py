@@ -12,7 +12,7 @@ GROUPS = {
     "auth": {"login", "logout", "whoami", "keys", "hf"},
     "account": {"balance", "ledger", "claim", "coldkey"},
     "challenge": {"list", "show", "leaderboard"},
-    "submission": {"hash", "push", "check", "eval", "create", "resume", "list", "show"},
+    "submission": {"hash", "push", "check", "eval", "submit", "resume", "list", "show"},
     "bench": {"list", "info", "download", "upload", "link", "status", "cache"},
     "validator": {"pending", "fetch"},
 }

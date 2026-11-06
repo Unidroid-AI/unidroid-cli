@@ -5,7 +5,7 @@ manage your account, evaluate locally and use BenchHub.
 
 ```bash
 pip install unidroid-cli            # core
-pip install "unidroid-cli[wallet]"  # needed for submission create / account coldkey register
+pip install "unidroid-cli[wallet]"  # needed for submission submit / account coldkey register
 ```
 
 Env: `UNIDROID_API_URL` (`https://api.unidroid.ai`), `UNIDROID_API_KEY`, `UNIDROID_HOME` (`~/.unidroid`),
@@ -21,7 +21,7 @@ lists what a group can do.
 | `auth` | `login`, `logout`, `whoami`, `keys list\|create\|revoke\|delete`, `hf set\|status\|remove` | Who you are, API keys, the Hugging Face read token |
 | `account` | `balance`, `ledger`, `claim`, `coldkey list\|register\|remove` | Platform balance, TAO deposits, coldkeys |
 | `challenge` | `list`, `show`, `leaderboard` | Browsing challenges |
-| `submission` | `hash`, `push`, `check`, `eval`, `create`, `resume`, `list`, `show` | Your entries, from preparing to results |
+| `submission` | `hash`, `push`, `check`, `eval`, `submit`, `resume`, `list`, `show` | Your entries, from preparing to results |
 | `bench` | `list`, `info`, `download`, `upload`, `link`, `status`, `cache list\|info\|clear` | BenchHub benchmarks |
 | `validator` | `pending`, `fetch` | Validator accounts |
 
@@ -45,7 +45,7 @@ udcli challenge list
 udcli challenge show pi05-libero-s1
 udcli submission check --challenge pi05-libero-s1 --hf-repo you/pi05-libero --revision main
 udcli submission eval --challenge pi05-libero-s1 --hf-repo you/pi05-libero   # docker + GPU, same sandbox as validators
-udcli submission create --challenge pi05-libero-s1 --hf-repo you/pi05-libero --revision main \
+udcli submission submit --challenge pi05-libero-s1 --hf-repo you/pi05-libero --revision main \
              --wallet-name miner --wallet-hotkey default
 udcli submission list
 udcli submission show 42                      # each validator's status, score, error, success rate, episodes
@@ -57,7 +57,7 @@ udcli challenge leaderboard pi05-libero-s1
 `submission show --compare` puts that local `results.json` next to what validators reported: the score, the
 success rate and episode count, and whether your run used the same eval config (by sha256).
 
-`submission create` pins the revision to a commit SHA, hashes the manifest, shows terms and fee, and signs with
+`submission submit` pins the revision to a commit SHA, hashes the manifest, shows terms and fee, and signs with
 your **hotkey**. Keep that commit available and unchanged until Review ends, or you're disqualified.
 Winners are copied to Unidroid's HF org before payout.
 
@@ -73,12 +73,12 @@ udcli submission hash --path ./my-submission            # (re)write the weights:
 udcli submission hash --path ./my-submission --check    # verify only
 udcli submission check --path ./my-submission --challenge pi05-franka-s1
 udcli submission push --path ./my-submission --hf-repo you/pi05-weights   # optional: push weights/ on its own
-udcli submission create --path ./my-submission --hf-repo you/pi05-weights --challenge pi05-franka-s1 \
+udcli submission submit --path ./my-submission --hf-repo you/pi05-weights --challenge pi05-franka-s1 \
              --hf-read-token hf_read_... --wallet-name miner --wallet-hotkey default
 udcli submission resume <upload-id>                     # finish an interrupted upload (24 hours)
 ```
 
-`submission create --path` pushes `weights/` with your local write token (`--hf-token`, `HF_TOKEN` or
+`submission submit --path` pushes `weights/` with your local write token (`--hf-token`, `HF_TOKEN` or
 `hf auth login`; it never leaves your machine), creating a private repo when missing and skipping the push when
 `main` already holds the same files. It then pins the commit, compares it with `agent.yaml`, builds the ZIP and
 uploads it. `--skip-upload --revision <sha>` uses weights you pushed yourself, `--write-hashes` rewrites stale

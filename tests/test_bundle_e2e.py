@@ -1,4 +1,4 @@
-"""`udcli submission create --path` against the real backend in-process, with Hugging Face faked by the backend's FakeHub."""
+"""`udcli submission submit --path` against the real backend in-process, with Hugging Face faked by the backend's FakeHub."""
 
 from __future__ import annotations
 
@@ -68,19 +68,19 @@ def test_submit_bundle_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.M
     run("submission", "hash", "--path", str(root))
     assert "All checks passed" in run("submission", "check", "--path", str(root), "--challenge", "pi05-bundle").output
 
-    out = run("submission", "create", "--path", str(root), "--hf-repo", "alice/pi05-weights", "--challenge", "pi05-bundle",
+    out = run("submission", "submit", "--path", str(root), "--hf-repo", "alice/pi05-weights", "--challenge", "pi05-bundle",
               "--yes").output
     assert "Submitted" in out and "0.1000 TAO" in out and pushes == ["alice/pi05-weights"]
     subs = json.loads(run("submission", "list", "--json").output)
     assert subs[0]["mode"] == "bundle" and subs[0]["bundle"]["files"] == 3
 
     # Nothing changed: the second submission reuses the pinned commit instead of pushing again.
-    out = run("submission", "create", "--path", str(root), "--hf-repo", "alice/pi05-weights", "--challenge", "pi05-bundle",
+    out = run("submission", "submit", "--path", str(root), "--hf-repo", "alice/pi05-weights", "--challenge", "pi05-bundle",
               "--yes").output
     assert "already holds these weights" in out and pushes == ["alice/pi05-weights"]
 
     # An HF-mode submit is refused for a bundle challenge before anything is signed.
-    bad = run("submission", "create", "--hf-repo", "alice/pi05-weights", "--challenge", "pi05-bundle", "--yes", ok=False)
+    bad = run("submission", "submit", "--hf-repo", "alice/pi05-weights", "--challenge", "pi05-bundle", "--yes", ok=False)
     assert "brain-comm" in bad.exception.detail
 
     # A validator fetches the latest submission and every hash is checked on its machine.
