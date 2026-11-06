@@ -51,9 +51,9 @@ def make_submission(root: Path) -> Path:
 def test_hash_rewrites_only_the_weights_block(tmp_path: Path):
     root = make_submission(tmp_path / "sub")
     runner = CliRunner()
-    r = runner.invoke(app, ["agent", "hash", "--path", str(root), "--check"])
+    r = runner.invoke(app, ["submission", "hash", "--path", str(root), "--check"])
     assert r.exit_code == 1
-    r = runner.invoke(app, ["agent", "hash", "--path", str(root)])
+    r = runner.invoke(app, ["submission", "hash", "--path", str(root)])
     assert r.exit_code == 0, r.output
     text = (root / "agent.yaml").read_text()
     assert "# The policy reads two cameras." in text and text.endswith("parent_submission: null\n")
@@ -61,7 +61,7 @@ def test_hash_rewrites_only_the_weights_block(tmp_path: Path):
     assert set(config["weights"]) == {"params/_METADATA", "params/d/0", "assets/droid.lock"}
     assert config["weights"]["params/d/0"] == hashlib.sha256(b"w" * 5000).hexdigest()
     assert config["observation"]["cameras"] == "cam_exterior_left,cam_wrist"
-    assert runner.invoke(app, ["agent", "hash", "--path", str(root), "--check"]).exit_code == 0
+    assert runner.invoke(app, ["submission", "hash", "--path", str(root), "--check"]).exit_code == 0
     assert agent.rewrite_weights_block(text, agent.declared_weights(config)) == text
 
 

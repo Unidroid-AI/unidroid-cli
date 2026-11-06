@@ -128,7 +128,7 @@ def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     # Team uploads two bundles through the CLI; admin accepts.
     team = signup(client, "team@x.test")
     client.post(f"/v1/admin/users/{team['user']['id']}/role", headers=admin, json={"role": "team"})
-    run("login", "--key", api_key(client, team["token"]))
+    run("auth", "login", "--key", api_key(client, team["token"]))
     out = run("bench", "upload", str(write_bundle(tmp_path / "pub", "libero-public")), "--visibility", "public")
     assert "pending_review" in out.output
     run("bench", "upload", str(write_bundle(tmp_path / "hid", "libero-hidden")), "--visibility", "private")
@@ -146,7 +146,7 @@ def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
                     "category: manipulation\nformat: isaac-eval\ndescription: EnvHub scenes\nversion: '13'\n")
         zf.writestr("benchmark.yaml", "tasks: []\n")
     get_envhub().add("franka-tabletop-v13", bundle.read_bytes())
-    run("login", "--key", api_key(client, admin_signup["token"]))
+    run("auth", "login", "--key", api_key(client, admin_signup["token"]))
     out = run("bench", "link", "franka-tabletop-v13", "--visibility", "public")
     assert "Linked franka-tabletop-v13 -> EnvHub franka-tabletop-v13: pending_review" in out.output
     assert "EnvHub" in run("bench", "status").output
@@ -171,23 +171,23 @@ def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 
     # Miner: login, HF token, coldkey, deposit.
     miner = signup(client, "m@x.test")
-    run("login", "--key", api_key(client, miner["token"]))
-    assert "m@x.test" in run("whoami").output
+    run("auth", "login", "--key", api_key(client, miner["token"]))
+    assert "m@x.test" in run("auth", "whoami").output
     hub.tokens["hf_alice_readtoken"] = "alice"
-    assert "alice" in run("hf", "set-token", "--token", "hf_alice_readtoken").output
+    assert "alice" in run("auth", "hf", "set", "--token", "hf_alice_readtoken").output
     coldkey, hotkey = make_signer(), make_signer()
     monkeypatch.setattr(wallet, "coldkey_signer", lambda name, path=None: coldkey)
     monkeypatch.setattr(wallet, "hotkey_signer", lambda name, hk, path=None: hotkey)
-    run("account", "register-coldkey", "--wallet", "miner")
+    run("account", "coldkey", "register", "--wallet", "miner")
     set_chain(transfers=[{"ref": "1-1", "sender": coldkey.ss58, "receiver": platform, "amount_rao": 10**9}],
               registered=[hotkey.ss58])
     assert "Credited" in run("account", "claim", "1-1").output
     assert "1.0000 TAO" in run("account", "balance").output
     monkeypatch.setattr(wallet, "coldkey_address", lambda name, path=None: coldkey.ss58)
-    assert "removed" in run("account", "remove-coldkey", "--wallet", "miner").output
-    run("account", "register-coldkey", "--wallet", "miner")
-    assert "removed" in run("account", "remove-coldkey", coldkey.ss58).output
-    run("account", "register-coldkey", "--wallet", "miner")
+    assert "removed" in run("account", "coldkey", "remove", "--wallet", "miner").output
+    run("account", "coldkey", "register", "--wallet", "miner")
+    assert "removed" in run("account", "coldkey", "remove", coldkey.ss58).output
+    run("account", "coldkey", "register", "--wallet", "miner")
 
     # Model on (fake) Hugging Face; check + submit.
     sha = hub.add_commit("alice/pi05", {"config.json": b"{}", "model.safetensors": b"w" * 4096},
@@ -207,13 +207,13 @@ def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert "private: libero-hidden" in shown and "pi0.5-v0" in shown
     assert "hidden until Reward" in shown and "seeds: [5]" not in shown
     assert "github.com/unidroid/franka-tabletop" in shown
-    assert "All checks passed" in run("check", "--hf-repo", "alice/pi05", "--revision", sha).output
-    out = run("submit", "--hf-repo", "alice/pi05", "--revision", sha, "--yes")
+    assert "All checks passed" in run("submission", "check", "--hf-repo", "alice/pi05", "--revision", sha).output
+    out = run("submission", "create", "--hf-repo", "alice/pi05", "--revision", sha, "--yes")
     assert "Submitted" in out.output and "0.1000 TAO" in out.output
-    assert "accepted" in run("submissions").output
+    assert "accepted" in run("submission", "list").output
     assert "0.9000 TAO" in run("account", "balance").output
-    sub_id = json.loads(run("submissions", "--json").output)[0]["id"]
-    shown = run("submissions", "show", str(sub_id)).output
+    sub_id = json.loads(run("submission", "list", "--json").output)[0]["id"]
+    shown = run("submission", "show", str(sub_id)).output
     assert "[counted]" in shown and "public evaluation, running: score -" in shown
     run_dir = tmp_path / "local-run"
     (run_dir / "out").mkdir(parents=True)
@@ -221,12 +221,12 @@ def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     (run_dir / "config" / "eval.yaml").write_bytes(public_eval.encode())
     (run_dir / "out" / "results.json").write_text(json.dumps({
         "schema_version": 1, "score": 0.5, "metrics": {"success_rate": 0.5, "episodes": 2}}))
-    compared = run("submissions", "show", str(sub_id), "--compare", str(run_dir / "out" / "results.json")).output
+    compared = run("submission", "show", str(sub_id), "--compare", str(run_dir / "out" / "results.json")).output
     assert "same public eval config as validators" in compared and "Score: local 0.5000" in compared
     assert "Local run: success rate 50%, 2 episodes" in compared
 
     # A replayed / closed-window submission surfaces the server's reason.
-    bad = run("submit", "--hf-repo", "alice/pi05", "--revision", sha, "--challenge", "nope", "--yes", ok=False)
+    bad = run("submission", "create", "--hf-repo", "alice/pi05", "--revision", sha, "--challenge", "nope", "--yes", ok=False)
     assert isinstance(bad.exception, http.ApiError) and bad.exception.status == 404
 
     # BenchHub downloads: public ok (cached, sha-verified), private refused with the rule's reason.
@@ -251,7 +251,7 @@ def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     # Local eval wiring (dry run).
     model = tmp_path / "model"
     model.mkdir()
-    out = run("eval", "local", "--path", str(model), "--out", str(tmp_path / "ev"), "--dry-run",
+    out = run("submission", "eval", "--path", str(model), "--out", str(tmp_path / "ev"), "--dry-run",
               "--image", "ghcr.io/unidroid/eval:1")
     assert "--network none" in out.output and "/benchmark/libero-public:ro" in out.output
     assert "ghcr.io/unidroid/eval:1" in out.output

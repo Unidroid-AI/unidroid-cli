@@ -247,7 +247,7 @@ def schema_problems(config: dict) -> list[str]:
         problems.append("max_gpu_mem_gb must be a positive number when set")
     weights = config.get("weights")
     if not isinstance(weights, dict):
-        problems.append("weights must be a mapping of relative path to sha256 (run `udcli agent hash`)")
+        problems.append("weights must be a mapping of relative path to sha256 (run `udcli submission hash`)")
         return problems
     for rel, digest in weights.items():
         problem = weights_path_problem(str(rel))

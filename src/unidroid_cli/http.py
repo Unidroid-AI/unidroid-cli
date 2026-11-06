@@ -33,7 +33,7 @@ class Api:
         self.base = config.api_url(api_url)
         self.key = config.api_key(api_key)
         if require_key and not self.key:
-            raise ApiError(401, "not logged in: pass --api-key, or run `udcli login`")
+            raise ApiError(401, "not logged in: pass --api-key, or run `udcli auth login`")
         headers = {"User-Agent": f"udcli/{__version__}"}
         if self.key:
             headers["Authorization"] = f"Bearer {self.key}"

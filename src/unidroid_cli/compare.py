@@ -1,4 +1,4 @@
-"""Compare a local `udcli eval local` run with what validators reported on a submission."""
+"""Compare a local `udcli submission eval` run with what validators reported on a submission."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from pathlib import Path
 
 
 def local_config_sha256(results_path: Path) -> str | None:
-    """sha256 of the eval.yaml an `udcli eval local` run used: <run>/config/eval.yaml next to <run>/out/."""
+    """sha256 of the eval.yaml a `udcli submission eval` run used: <run>/config/eval.yaml next to <run>/out/."""
     cfg = results_path.parent.parent / "config" / "eval.yaml"
     return hashlib.sha256(cfg.read_bytes()).hexdigest() if cfg.is_file() else None
 

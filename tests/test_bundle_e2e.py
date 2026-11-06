@@ -1,4 +1,4 @@
-"""`udcli submit --path` against the real backend in-process, with Hugging Face faked by the backend's FakeHub."""
+"""`udcli submission create --path` against the real backend in-process, with Hugging Face faked by the backend's FakeHub."""
 
 from __future__ import annotations
 
@@ -33,13 +33,13 @@ def test_submit_bundle_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.M
 
     miner = signup(client, "m@x.test")
     miner_key = api_key(client, miner["token"])
-    run("login", "--key", miner_key)
+    run("auth", "login", "--key", miner_key)
     hub.tokens["hf_alice_read"] = "alice"
-    run("hf", "set-token", "--token", "hf_alice_read")
+    run("auth", "hf", "set", "--token", "hf_alice_read")
     coldkey, hotkey = make_signer(), make_signer()
     monkeypatch.setattr(wallet, "coldkey_signer", lambda name, path=None: coldkey)
     monkeypatch.setattr(wallet, "hotkey_signer", lambda name, hk, path=None: hotkey)
-    run("account", "register-coldkey", "--wallet", "miner")
+    run("account", "coldkey", "register", "--wallet", "miner")
     set_chain(transfers=[{"ref": "1-1", "sender": coldkey.ss58, "receiver": platform, "amount_rao": 10**9}],
               registered=[hotkey.ss58])
     run("account", "claim", "1-1")
@@ -64,23 +64,23 @@ def test_submit_bundle_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.M
     monkeypatch.setattr(hfrepo, "local_token", lambda explicit=None: "hf_alice_write")
 
     root = make_submission(tmp_path / "sub")
-    assert "All checks passed" not in run("check", "--path", str(root), "--offline", ok=False).output
-    run("agent", "hash", "--path", str(root))
-    assert "All checks passed" in run("check", "--path", str(root), "--challenge", "pi05-bundle").output
+    assert "All checks passed" not in run("submission", "check", "--path", str(root), "--offline", ok=False).output
+    run("submission", "hash", "--path", str(root))
+    assert "All checks passed" in run("submission", "check", "--path", str(root), "--challenge", "pi05-bundle").output
 
-    out = run("submit", "--path", str(root), "--hf-repo", "alice/pi05-weights", "--challenge", "pi05-bundle",
+    out = run("submission", "create", "--path", str(root), "--hf-repo", "alice/pi05-weights", "--challenge", "pi05-bundle",
               "--yes").output
     assert "Submitted" in out and "0.1000 TAO" in out and pushes == ["alice/pi05-weights"]
-    subs = json.loads(run("submissions", "--json").output)
+    subs = json.loads(run("submission", "list", "--json").output)
     assert subs[0]["mode"] == "bundle" and subs[0]["bundle"]["files"] == 3
 
     # Nothing changed: the second submission reuses the pinned commit instead of pushing again.
-    out = run("submit", "--path", str(root), "--hf-repo", "alice/pi05-weights", "--challenge", "pi05-bundle",
+    out = run("submission", "create", "--path", str(root), "--hf-repo", "alice/pi05-weights", "--challenge", "pi05-bundle",
               "--yes").output
     assert "already holds these weights" in out and pushes == ["alice/pi05-weights"]
 
     # An HF-mode submit is refused for a bundle challenge before anything is signed.
-    bad = run("submit", "--hf-repo", "alice/pi05-weights", "--challenge", "pi05-bundle", "--yes", ok=False)
+    bad = run("submission", "create", "--hf-repo", "alice/pi05-weights", "--challenge", "pi05-bundle", "--yes", ok=False)
     assert "brain-comm" in bad.exception.detail
 
     # A validator fetches the latest submission and every hash is checked on its machine.
@@ -90,7 +90,7 @@ def test_submit_bundle_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.M
     client.post(f"/v1/admin/users/{vid}/role", headers=admin, json={"role": "validator"})
     set_chain(validators={vkey.ss58: 1000.0})
     assert client.post(f"/v1/admin/users/{vid}/hotkeys", headers=admin, json={"ss58": vkey.ss58}).status_code == 200
-    run("login", "--key", api_key(client, validator["token"]))
+    run("auth", "login", "--key", api_key(client, validator["token"]))
 
     def fake_download(repo, sha, token, dest):
         assert token == "hf_alice_read"
@@ -100,7 +100,7 @@ def test_submit_bundle_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.M
                 (Path(dest) / path).write_bytes(data)
 
     monkeypatch.setattr(hfrepo, "download", fake_download)
-    sid = max(s["id"] for s in json.loads(run("submissions", "--json", "--api-key", miner_key).output))
+    sid = max(s["id"] for s in json.loads(run("submission", "list", "--json", "--api-key", miner_key).output))
     assert str(sid) in run("validator", "pending", "--challenge", "pi05-bundle").output
     out = run("validator", "fetch", str(sid), "--out", str(tmp_path / "fetched")).output
     assert "Ready" in out
