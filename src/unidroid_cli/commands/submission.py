@@ -17,8 +17,7 @@ import typer
 from rich.table import Table
 
 from .. import agent, bench, checks, compare, config, hfrepo, protocol, wallet
-from .._common import (api, console, emit_json, group, hash_progress, local_time, pick_challenge,
-                       remote_problems, report, submission_mode, tao)
+from .._common import api, console, emit_json, group, hash_progress, local_time, pick_challenge, report, tao
 from ..http import Api, ApiError
 
 app = group("Your entries, in order: hash, push, check, eval, submit, then list and show.")
@@ -26,11 +25,8 @@ app = group("Your entries, in order: hash, push, check, eval, submit, then list 
 
 # ------------------------------------------------------------------ prepare a submission folder
 
-def _check_submission_folder(path: Path, ch: dict | None, *, hash_weights: bool = True) -> agent.Report:
+def _check_submission_folder(path: Path, *, hash_weights: bool = True) -> agent.Report:
     report_ = agent.check(path, hash_weights_too=hash_weights, progress=hash_progress)
-    if ch is not None and submission_mode(ch) != "bundle":
-        report_.problems.append(f"{ch['id']} takes Hugging Face submissions, not brain-comm bundles: "
-                                "use `udcli submission submit --hf-repo`")
     for name in report_.skipped:
         console.print(f"[yellow]not in the bundle:[/yellow] {name}", highlight=False)
     if report_.bundle:
@@ -92,31 +88,18 @@ def submission_push(
 
 @app.command("check")
 def submission_check(
-    challenge: Optional[str] = typer.Option(None, "--challenge"),
-    path: Optional[Path] = typer.Option(None, "--path", help="Check a local model or brain-comm submission folder."),
-    hf_repo: Optional[str] = typer.Option(None, "--hf-repo", help="Check a Hugging Face repo."),
-    revision: str = typer.Option("main", "--revision"),
-    hf_token: Optional[str] = typer.Option(None, "--hf-token", envvar="HF_TOKEN"),
-    offline: bool = typer.Option(False, "--offline", help="Skip the challenge lookup (submission folders only)."),
+    path: Path = typer.Option(Path("."), "--path", help="brain-comm submission folder (agent.yaml, brain/, weights/)."),
+    challenge: Optional[str] = typer.Option(None, "--challenge", help="Also confirm this challenge is open."),
+    offline: bool = typer.Option(False, "--offline", help="Skip the challenge lookup."),
 ) -> None:
-    """Check required files, config schema and size. A folder with agent.yaml and weights/ is checked as a
-    brain-comm submission: layout, schema, weight hashes and the bundle rules."""
-    if path and agent.is_submission(path):
-        ch = None if offline else pick_challenge(api(require_key=False), challenge)
-        report(_check_submission_folder(path, ch).problems)
-        return
-    ch = pick_challenge(api(require_key=False), challenge)
-    rules = checks.challenge_rules(ch)
-    if path:
-        report(checks.check(checks.local_files(path), rules, checks.local_config(path, rules)))
-    elif hf_repo:
-        token = hfrepo.local_token(hf_token)
-        snap = hfrepo.resolve(hf_repo, revision, token)
-        console.print(f"{hf_repo}@{revision} -> commit {snap.commit_sha} ({len(snap.files)} files, "
-                      f"{snap.total_bytes / 1e9:.2f} GB), manifest {snap.manifest_hash}")
-        report(remote_problems(snap, rules, token))
-    else:
-        raise ApiError(400, "pass --path or --hf-repo")
+    """Check a submission folder: layout, schema, weight hashes and the bundle rules."""
+    if challenge and not offline:
+        ch = pick_challenge(api(require_key=False), challenge)
+        if not ch["accepting_submissions"]:
+            if ch.get("test_mode") and ch["current_period"] in ("contest", "submit"):
+                raise ApiError(403, f"{ch['id']} is in test mode; only whitelisted accounts can submit")
+            raise ApiError(409, f"{ch['id']} is in its {ch['current_period']} period; uploads are closed")
+    report(_check_submission_folder(path).problems)
 
 
 # ------------------------------------------------------------------ local evaluation
@@ -236,58 +219,32 @@ def _open_challenge(client: Api, challenge: str | None) -> dict:
 
 @app.command("submit")
 def submission_submit(
-    hf_repo: str = typer.Option(..., "--hf-repo", help="owner/name on Hugging Face."),
+    hf_repo: str = typer.Option(..., "--hf-repo", help="owner/name on Hugging Face for weights/."),
+    path: Path = typer.Option(Path("."), "--path", help="brain-comm submission folder (agent.yaml, brain/, train/, weights/). "
+                                                       "weights/ goes to --hf-repo; the rest is uploaded to Unidroid as a hashed ZIP."),
     revision: str = typer.Option("main", "--revision", help="Branch, tag or commit; pinned to a commit SHA."),
     challenge: Optional[str] = typer.Option(None, "--challenge"),
-    path: Optional[Path] = typer.Option(
-        None, "--path", help="brain-comm submission folder (agent.yaml, brain/, train/, weights/). weights/ goes to "
-                             "--hf-repo, the rest is uploaded to Unidroid as a hashed ZIP."),
     skip_upload: bool = typer.Option(False, "--skip-upload",
-                                     help="With --path: weights/ is already at --revision; do not push it."),
+                                     help="weights/ is already at --revision; do not push it."),
     write_hashes: bool = typer.Option(False, "--write-hashes",
-                                      help="With --path: update agent.yaml's weights hashes without asking."),
+                                      help="Update agent.yaml's weights hashes without asking."),
     public_repo: bool = typer.Option(False, "--public-repo", help="Create --hf-repo as public (default private)."),
-    hf_read_token: Optional[str] = typer.Option(
-        None, "--hf-read-token", envvar="UNIDROID_HF_READ_TOKEN",
-        help="With --path: read-only token validators use for this submission (default: `udcli auth hf set`). "
-             "Sent to Unidroid; never printed."),
-    wallet_name: str = typer.Option("miner", "--wallet-name"),
-    wallet_hotkey: str = typer.Option("default", "--wallet-hotkey"),
+    wallet_name: str = typer.Option("miner", "--wallet", help="Bittensor wallet name."),
+    wallet_hotkey: str = typer.Option("default", "--hotkey", help="Hotkey name in that wallet."),
     wallet_path: Optional[str] = typer.Option(None, "--wallet-path"),
-    hf_token: Optional[str] = typer.Option(None, "--hf-token", envvar="HF_TOKEN",
-                                           help="Local token to read (and with --path, write) the repo "
-                                                "(defaults to `hf auth login`). Never sent to Unidroid."),
     yes: bool = typer.Option(False, "--yes", "-y", help="Accept the publication terms without prompting."),
 ) -> None:
-    """Submit a Hugging Face model (pinned commit) signed with your hotkey.
-
-    With --path, submit a brain-comm folder: hash weights/ into agent.yaml, push weights/ to --hf-repo, pin the
+    """Submit a brain-comm folder: hash weights/ into agent.yaml, push weights/ to --hf-repo, pin the
     commit, check it against agent.yaml, then upload the rest as a deterministic ZIP.
+
+    Pushing uses `hf auth login` / HF_TOKEN locally (never sent). Validators use the token from `udcli auth hf set`.
     """
+    signer = wallet.hotkey_signer(wallet_name, wallet_hotkey, wallet_path)
+    console.print(f"Signing with [bold]--wallet {wallet_name} --hotkey {wallet_hotkey}[/bold] ({signer.ss58})")
     client = api()
     ch = _open_challenge(client, challenge)
-    if path is not None:
-        return _submit_bundle(client, ch, path, hf_repo, revision, skip_upload=skip_upload,
-                              write_hashes=write_hashes, private=not public_repo, local_token=hf_token,
-                              read_token=hf_read_token, wallet_args=(wallet_name, wallet_hotkey, wallet_path), yes=yes)
-    if submission_mode(ch) == "bundle":
-        raise ApiError(409, f"{ch['id']} takes brain-comm submissions: pass --path <submission folder>")
-    token = hfrepo.local_token(hf_token)
-    snap = hfrepo.resolve(hf_repo, revision, token)
-    console.print(f"Pinned {hf_repo}@{revision} -> commit [bold]{snap.commit_sha}[/bold] "
-                  f"({len(snap.files)} files, {snap.total_bytes / 1e9:.2f} GB)")
-    report(remote_problems(snap, checks.challenge_rules(ch), token))
-    _terms_and_fee(client, ch, yes)
-
-    signer = wallet.hotkey_signer(wallet_name, wallet_hotkey, wallet_path)
-    payload = protocol.submission_payload(
-        challenge_id=ch["id"], hotkey=signer.ss58, hf_repo=hf_repo, commit_sha=snap.commit_sha,
-        manifest_hash=snap.manifest_hash, nonce=secrets.token_hex(16), timestamp=int(time.time()))
-    result = client.post("/v1/submissions", json={"payload": payload,
-                                                  "signature": signer.sign(protocol.canonical_json(payload))})
-    console.print(f"[green]Submitted[/green] #{result['id']} to {ch['id']} as {signer.ss58}; "
-                  f"fee {tao(result['fee_rao'])}. Keep {hf_repo}@{snap.commit_sha[:10]} available and unchanged "
-                  "until Review is done.")
+    _submit_bundle(client, ch, path, hf_repo, revision, skip_upload=skip_upload,
+                   write_hashes=write_hashes, private=not public_repo, signer=signer, yes=yes)
 
 
 def _uploads_dir() -> Path:
@@ -297,7 +254,7 @@ def _uploads_dir() -> Path:
 
 
 def _refresh_hashes(path: Path, write: bool) -> agent.Report:
-    report_ = _check_submission_folder(path, None)
+    report_ = _check_submission_folder(path)
     local = report_.local
     stale = agent.weights_diff(agent.declared_weights(report_.config), local) if local else []
     missing_map = [p for p in report_.problems if p.startswith("weights must be a mapping")]
@@ -347,20 +304,17 @@ def _finish_upload(client: Api, info: dict, archive: Path, state_file: Path) -> 
 
 
 def _submit_bundle(client: Api, ch: dict, path: Path, hf_repo: str, revision: str, *, skip_upload: bool,
-                   write_hashes: bool, private: bool, local_token: str | None, read_token: str | None,
-                   wallet_args: tuple, yes: bool) -> None:
-    if submission_mode(ch) != "bundle":
-        raise ApiError(409, f"{ch['id']} takes Hugging Face submissions: drop --path")
+                   write_hashes: bool, private: bool, signer: wallet.Signer, yes: bool) -> None:
     report_ = _refresh_hashes(path, write_hashes)
     declared = agent.declared_weights(report_.config)
-    token = hfrepo.local_token(local_token)
+    token = hfrepo.local_token()
 
     if skip_upload:
         snap = hfrepo.resolve(hf_repo, revision, token)
     else:
         if not token:
-            raise ApiError(401, "a Hugging Face write token is needed to push weights/: pass --hf-token, set "
-                                "HF_TOKEN or run `hf auth login` (or push yourself and use --skip-upload)")
+            raise ApiError(401, "a Hugging Face write token is needed to push weights/: set HF_TOKEN or "
+                                "run `hf auth login` (or push yourself and use --skip-upload)")
         try:
             current = hfrepo.resolve(hf_repo, "main", token)
         except hfrepo.HfRepoError:
@@ -378,8 +332,7 @@ def _submit_bundle(client: Api, ch: dict, path: Path, hf_repo: str, revision: st
     console.print(f"Pinned {hf_repo} -> commit [bold]{snap.commit_sha}[/bold] "
                   f"({len(snap.files)} files, {snap.total_bytes / 1e9:.2f} GB)")
     report(hfrepo.weights_problems(snap.files, declared, report_.local)
-           + checks.check([(f.path, f.size) for f in snap.files], {"required_files": [],
-                          **checks.challenge_rules(ch)}, None))
+           + checks.check([(f.path, f.size) for f in snap.files], checks.challenge_rules(ch)))
 
     agent_yaml = (path / agent.AGENT_YAML).read_bytes()
     archive = _uploads_dir() / f"bundle-{int(time.time())}-{secrets.token_hex(4)}.zip"
@@ -387,7 +340,6 @@ def _submit_bundle(client: Api, ch: dict, path: Path, hf_repo: str, revision: st
     console.print(f"Bundle: {len(report_.bundle)} files, {bundle_size / 1e6:.2f} MB, sha256 {bundle_sha}")
     _terms_and_fee(client, ch, yes)
 
-    signer = wallet.hotkey_signer(*wallet_args)
     payload = protocol.bundle_submission_payload(
         challenge_id=ch["id"], hotkey=signer.ss58, hf_repo=hf_repo, commit_sha=snap.commit_sha,
         manifest_hash=snap.manifest_hash, bundle_sha256=bundle_sha, bundle_size=bundle_size,
@@ -395,8 +347,6 @@ def _submit_bundle(client: Api, ch: dict, path: Path, hf_repo: str, revision: st
         nonce=secrets.token_hex(16), timestamp=int(time.time()))
     body = {"payload": payload, "signature": signer.sign(protocol.canonical_json(payload)),
             "agent_yaml": agent_yaml.decode("utf-8")}
-    if read_token:
-        body["hf_token"] = read_token
     info = client.post("/v1/submissions/bundles", json=body)
     state_file = _uploads_dir() / f"{info['upload_id']}.json"
     state_file.write_text(json.dumps({"upload_id": info["upload_id"], "archive": str(archive),
@@ -407,7 +357,7 @@ def _submit_bundle(client: Api, ch: dict, path: Path, hf_repo: str, revision: st
 
 @app.command("resume")
 def submission_resume(upload_id: str) -> None:
-    """Finish an interrupted `udcli submission submit --path` upload (within 24 hours of starting it)."""
+    """Finish an interrupted `udcli submission submit` upload (within 24 hours of starting it)."""
     client = api()
     state_file = _uploads_dir() / f"{upload_id}.json"
     if not state_file.is_file():

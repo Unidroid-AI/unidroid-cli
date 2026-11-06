@@ -8,7 +8,6 @@ from datetime import datetime
 import typer
 from rich.console import Console
 
-from . import checks, hfrepo
 from .http import Api, ApiError
 
 console = Console()
@@ -54,10 +53,6 @@ def pick_challenge(client: Api, challenge_id: str | None) -> dict:
     raise ApiError(400, f"pass --challenge (challenges accepting submissions: {ids})")
 
 
-def submission_mode(ch: dict) -> str:
-    return (ch.get("brain") or {}).get("submission_mode") or "hf"
-
-
 def report(problems: list[str]) -> None:
     if problems:
         for p in problems:
@@ -68,10 +63,3 @@ def report(problems: list[str]) -> None:
 
 def hash_progress(path: str, done: int, total: int) -> None:
     console.print(f"  hashing {done}/{total} weights/{path}", markup=False, highlight=False)
-
-
-def remote_problems(snapshot: hfrepo.RepoSnapshot, rules: dict, token: str | None) -> list[str]:
-    cfg = None
-    if rules.get("config_required_keys"):
-        cfg = hfrepo.read_json_file(snapshot.repo, snapshot.commit_sha, rules.get("config_file", "config.json"), token)
-    return checks.check([(f.path, f.size) for f in snapshot.files], rules, cfg)

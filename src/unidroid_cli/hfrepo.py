@@ -1,8 +1,7 @@
-"""Read-only Hugging Face access from the miner's machine (token: --hf-token, HF_TOKEN or `hf auth login`)."""
+"""Hugging Face access from the miner's machine (HF_TOKEN or `hf auth login`; never sent to Unidroid)."""
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 
 from . import protocol
@@ -132,17 +131,3 @@ def push_weights(repo: str, files: dict[str, object], token: str, *, private: bo
     except Exception as exc:  # noqa: BLE001
         raise HfRepoError(f"upload to {repo} failed: {exc}") from exc
     return info.oid
-
-
-def read_json_file(repo: str, sha: str, path: str, token: str | None) -> dict | None:
-    from huggingface_hub import hf_hub_download
-
-    try:
-        local = hf_hub_download(repo, path, revision=sha, token=token or False)
-    except Exception:  # noqa: BLE001
-        return None
-    try:
-        with open(local, encoding="utf-8") as fh:
-            return json.load(fh)
-    except (OSError, ValueError):
-        return None

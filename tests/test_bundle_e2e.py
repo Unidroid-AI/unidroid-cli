@@ -20,7 +20,7 @@ def test_submit_bundle_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.M
     client, hub, set_chain, platform = backend
     admin = {"Authorization": f"Bearer {signup(client, ADMIN)['token']}"}
     client.patch("/v1/admin/brains/pi0.5-v0", headers=admin,
-                 json={"image": "ghcr.io/unidroid/brain-pi0.5-v0@sha256:def", "submission_mode": "bundle"})
+                 json={"image": "ghcr.io/unidroid/brain-pi0.5-v0@sha256:def"})
     now = datetime.now(UTC)
     names = ["contest_start", "submit_start", "eval_start", "review_start", "reward_start", "reward_end"]
     sched = {n: iso(now - timedelta(minutes=30) + timedelta(hours=i)) for i, n in enumerate(names)}
@@ -79,9 +79,9 @@ def test_submit_bundle_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.M
               "--yes").output
     assert "already holds these weights" in out and pushes == ["alice/pi05-weights"]
 
-    # An HF-mode submit is refused for a bundle challenge before anything is signed.
+    # A submit from a folder that is not a submission is refused before anything is signed.
     bad = run("submission", "submit", "--hf-repo", "alice/pi05-weights", "--challenge", "pi05-bundle", "--yes", ok=False)
-    assert "brain-comm" in bad.exception.detail
+    assert bad.exit_code != 0
 
     # A validator fetches the latest submission and every hash is checked on its machine.
     vkey = make_signer()

@@ -7,7 +7,7 @@ from typing import Optional
 import typer
 from rich.table import Table
 
-from .._common import api, console, emit_json, group, local_time, submission_mode, tao
+from .._common import api, console, emit_json, group, local_time, tao
 
 app = group("Browse challenges and leaderboards.")
 
@@ -59,9 +59,7 @@ def challenge_show(challenge_id: str, as_json: bool = typer.Option(False, "--jso
         dim = f", {brain['action_dim']}-D" if brain.get("action_dim") else ""
         console.print(f"  checkpoint    {brain.get('checkpoint_format') or '-'}; base {brain.get('base_checkpoint') or '-'}; "
                       f"actions {brain.get('action_space') or '-'}{dim}")
-        console.print("  submit with   " + ("a submission folder: udcli submission submit --path ... (bundle mode)"
-                                         if submission_mode(c) == "bundle"
-                                         else "a Hugging Face repo: udcli submission submit --hf-repo ..."))
+        console.print("  submit with   a submission folder: udcli submission submit --path ... --hf-repo ...")
     console.print(f"  robot         {robots_label(c.get('robots'))}")
     console.print(f"  simulation    {c.get('simulation') or '-'}")
     for f in ("contest_start", "submit_start", "eval_start", "review_start", "reward_start", "reward_end"):

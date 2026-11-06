@@ -20,6 +20,7 @@ sr25519 = pytest.importorskip("sr25519")
 from fastapi.testclient import TestClient  # noqa: E402
 from typer.testing import CliRunner  # noqa: E402
 
+from test_agent import make_submission  # noqa: E402
 from unidroid_cli import cli, hfrepo, http, wallet  # noqa: E402
 
 ADMIN = "admin@unidroid.test"
@@ -189,15 +190,23 @@ def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert "removed" in run("account", "coldkey", "remove", coldkey.ss58).output
     run("account", "coldkey", "register", "--wallet", "miner")
 
-    # Model on (fake) Hugging Face; check + submit.
-    sha = hub.add_commit("alice/pi05", {"config.json": b"{}", "model.safetensors": b"w" * 4096},
-                         private_for={"alice"})
+    # Submission folder: hash weights, check, push to (fake) Hugging Face, upload the bundle.
+    root = make_submission(tmp_path / "sub")
+    run("submission", "hash", "--path", str(root))
 
     def fake_resolve(repo, revision, token):
-        files = hub.file_manifest(repo, revision, "hf_alice_readtoken")
-        return hfrepo.RepoSnapshot(repo, revision, [hfrepo.RepoFile(f.path, f.hash, f.size, f.lfs) for f in files])
+        if repo not in hub.repos:
+            raise hfrepo.HfRepoError("not found")
+        sha = revision if revision in hub.repos[repo] else list(hub.repos[repo])[-1]
+        files = hub.file_manifest(repo, sha, "hf_alice_readtoken")
+        return hfrepo.RepoSnapshot(repo, sha, [hfrepo.RepoFile(f.path, f.hash, f.size, f.lfs) for f in files])
+
+    def fake_push(repo, files, token, *, private=True, message=""):
+        content = {".gitattributes": b"* filter=lfs\n", **{p: Path(f).read_bytes() for p, f in files.items()}}
+        return hub.add_commit(repo, content, private_for={"alice"} if private else None)
 
     monkeypatch.setattr(hfrepo, "resolve", fake_resolve)
+    monkeypatch.setattr(hfrepo, "push_weights", fake_push)
     monkeypatch.setattr(hfrepo, "local_token", lambda explicit=None: "local")
     listing = run("challenge", "list").output
     assert "pi05-s1" in listing and "(VLA)" in listing
@@ -207,8 +216,8 @@ def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert "private: libero-hidden" in shown and "pi0.5-v0" in shown
     assert "hidden until Reward" in shown and "seeds: [5]" not in shown
     assert "github.com/unidroid/franka-tabletop" in shown
-    assert "All checks passed" in run("submission", "check", "--hf-repo", "alice/pi05", "--revision", sha).output
-    out = run("submission", "submit", "--hf-repo", "alice/pi05", "--revision", sha, "--yes")
+    assert "All checks passed" in run("submission", "check", "--path", str(root), "--challenge", "pi05-s1").output
+    out = run("submission", "submit", "--path", str(root), "--hf-repo", "alice/pi05", "--yes")
     assert "Submitted" in out.output and "0.1000 TAO" in out.output
     assert "accepted" in run("submission", "list").output
     assert "0.9000 TAO" in run("account", "balance").output
@@ -226,7 +235,8 @@ def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert "Local run: success rate 50%, 2 episodes" in compared
 
     # A replayed / closed-window submission surfaces the server's reason.
-    bad = run("submission", "submit", "--hf-repo", "alice/pi05", "--revision", sha, "--challenge", "nope", "--yes", ok=False)
+    bad = run("submission", "submit", "--path", str(root), "--hf-repo", "alice/pi05", "--challenge", "nope",
+              "--yes", ok=False)
     assert isinstance(bad.exception, http.ApiError) and bad.exception.status == 404
 
     # BenchHub downloads: public ok (cached, sha-verified), private refused with the rule's reason.

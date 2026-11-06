@@ -9,22 +9,20 @@ from unidroid_cli.cli import docker_command
 
 
 def test_checks_rules():
-    files = [("config.json", 10), ("model.safetensors", 100), ("extra.pkl", 5)]
-    rules = {"required_files": ["config.json", "*.safetensors"], "config_required_keys": ["type"],
-             "max_total_bytes": 50}
-    problems = checks.check(files, rules, {"other": 1})
+    files = [("model.safetensors", 100), ("extra.pkl", 5)]
+    rules = {"required_files": ["*.safetensors"], "max_total_bytes": 50}
+    problems = checks.check(files, rules)
     assert any("extra.pkl" in p for p in problems)
     assert any("exceeds" in p for p in problems)
-    assert any("type" in p for p in problems)
-    assert checks.check([("config.json", 1), ("w.safetensors", 1)], {"required_files": ["*.safetensors"]}, {}) == []
-    assert checks.check([], None, None) == ["missing required file matching 'config.json'"]
+    assert checks.check([("w.safetensors", 1)], {"required_files": ["*.safetensors"]}) == []
+    assert checks.check([], None) == []
 
 
 def test_challenge_rules_follow_the_brain():
     files = [("config.json", 1), ("src/Policy.PY", 1), ("w/model.PKL", 1)]
-    strict = checks.check(files, checks.challenge_rules({"brain": {"submission_code": False}}), None)
+    strict = checks.check(files, checks.challenge_rules({"brain": {"submission_code": False}}))
     assert any("src/Policy.PY" in p for p in strict) and any("w/model.PKL" in p for p in strict)
-    lenient = checks.check(files, checks.challenge_rules({"brain": {"submission_code": True}}), None)
+    lenient = checks.check(files, checks.challenge_rules({"brain": {"submission_code": True}}))
     assert len(lenient) == 1 and "w/model.PKL" in lenient[0]
 
 

@@ -43,10 +43,11 @@ udcli account claim 9092713-0006              # extrinsic id from the block expl
 
 udcli challenge list
 udcli challenge show pi05-libero-s1
-udcli submission check --challenge pi05-libero-s1 --hf-repo you/pi05-libero --revision main
+udcli submission hash --path ./my-submission
+udcli submission check --path ./my-submission --challenge pi05-libero-s1
 udcli submission eval --challenge pi05-libero-s1 --hf-repo you/pi05-libero   # docker + GPU, same sandbox as validators
-udcli submission submit --challenge pi05-libero-s1 --hf-repo you/pi05-libero --revision main \
-             --wallet-name miner --wallet-hotkey default
+udcli submission submit --path ./my-submission --hf-repo you/pi05-libero --challenge pi05-libero-s1 \
+             --wallet miner --hotkey default
 udcli submission list
 udcli submission show 42                      # each validator's status, score, error, success rate, episodes
 udcli submission show 42 --compare udcli-eval-pi05-libero-s1-<ts>/out/results.json
@@ -57,16 +58,11 @@ udcli challenge leaderboard pi05-libero-s1
 `submission show --compare` puts that local `results.json` next to what validators reported: the score, the
 success rate and episode count, and whether your run used the same eval config (by sha256).
 
-`submission submit` pins the revision to a commit SHA, hashes the manifest, shows terms and fee, and signs with
-your **hotkey**. Keep that commit available and unchanged until Review ends, or you're disqualified.
-Winners are copied to Unidroid's HF org before payout.
-
-## Bundle submissions
-
-Challenges whose brain takes bundles (`udcli challenge show` prints the submission mode) take a folder:
-`agent.yaml`, `brain/`, `train/`, optional `tests/` and `docs/`, and `weights/`. Weights go to your own
-Hugging Face repo; the rest goes to Unidroid as one deterministic ZIP. `agent.yaml` lists the sha256 of every
-file under `weights/`, and the hotkey signs those hashes with the ZIP's hash.
+Every submission is a folder: `agent.yaml`, `brain/`, `train/`, optional `tests/` and `docs/`, and `weights/`.
+Weights go to your own Hugging Face repo; the rest goes to Unidroid as one deterministic ZIP. `agent.yaml` lists
+the sha256 of every file under `weights/`, and the hotkey signs those hashes with the ZIP's hash. Keep the pinned
+commit available and unchanged until Review ends, or you're disqualified. Winners are copied to Unidroid's HF org
+before payout; the published copy also holds the ZIP.
 
 ```bash
 udcli submission hash --path ./my-submission            # (re)write the weights: block of agent.yaml
@@ -74,18 +70,18 @@ udcli submission hash --path ./my-submission --check    # verify only
 udcli submission check --path ./my-submission --challenge pi05-franka-s1
 udcli submission push --path ./my-submission --hf-repo you/pi05-weights   # optional: push weights/ on its own
 udcli submission submit --path ./my-submission --hf-repo you/pi05-weights --challenge pi05-franka-s1 \
-             --hf-read-token hf_read_... --wallet-name miner --wallet-hotkey default
+             --wallet miner --hotkey default
 udcli submission resume <upload-id>                     # finish an interrupted upload (24 hours)
 ```
 
-`submission submit --path` pushes `weights/` with your local write token (`--hf-token`, `HF_TOKEN` or
-`hf auth login`; it never leaves your machine), creating a private repo when missing and skipping the push when
-`main` already holds the same files. It then pins the commit, compares it with `agent.yaml`, builds the ZIP and
+`submission submit` pushes `weights/` with your local Hugging Face login (`HF_TOKEN` or `hf auth login`;
+it never leaves your machine), creating a private repo when missing and skipping the push when `main`
+already holds the same files. It then pins the commit, compares it with `agent.yaml`, builds the ZIP and
 uploads it. `--skip-upload --revision <sha>` uses weights you pushed yourself, `--write-hashes` rewrites stale
-hashes without asking. `--hf-read-token` (or `UNIDROID_HF_READ_TOKEN`; default: the token saved with
-`auth hf set`) is what validators receive: it must belong to the repo owner and must not be able to write. The fee
-is charged when the upload completes. `.DS_Store`, `Thumbs.db`, swap and backup files, `.cache/`, `.git/` and
-`__pycache__/` are never hashed or uploaded; any other dot file under `weights/` is refused.
+hashes without asking. Validators download with the read token saved by `udcli auth hf set`; it must belong
+to the repo owner and must not be able to write. The fee is charged when the upload completes. `.DS_Store`,
+`Thumbs.db`, swap and backup files, `.cache/`, `.git/` and `__pycache__/` are never hashed or uploaded; any
+other dot file under `weights/` is refused.
 
 ## Validators
 
