@@ -1,6 +1,6 @@
 """brain-comm submissions (agent.yaml, brain/, train/, weights/): weight hashes, checks and the bundle ZIP.
 
-The rules mirror PROTOCOL.md section 4b and the backend's ``services/bundle.py``.
+The rules mirror PROTOCOL.md section 4 and the backend's ``services/bundle.py``.
 """
 
 from __future__ import annotations

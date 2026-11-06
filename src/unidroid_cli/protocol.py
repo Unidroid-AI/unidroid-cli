@@ -12,12 +12,12 @@ import zipfile
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-SUBMISSION_TYPE = "unidroid.submission.v1"
-BUNDLE_SUBMISSION_TYPE = "unidroid.submission.v2"
+SUBMISSION_TYPE = "unidroid.submission"
+BUNDLE_SUBMISSION_TYPE = "unidroid.submission"
 BUNDLE_DATE_TIME = (1980, 1, 1, 0, 0, 0)
 BUNDLE_FILE_MODE = 0o100644
-COLDKEY_TYPE = "unidroid.coldkey.v1"
-PUBLICATION_TERMS = "unidroid.publish-winners.v1"
+COLDKEY_TYPE = "unidroid.coldkey"
+PUBLICATION_TERMS = "unidroid.publish-winners"
 
 
 def canonical_json(obj: Any) -> bytes:
