@@ -22,7 +22,7 @@ def test_submit_bundle_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.M
     client.patch("/v1/admin/brains/pi0.5-v0", headers=admin,
                  json={"image": "ghcr.io/unidroid/brain-pi0.5-v0@sha256:def"})
     now = datetime.now(UTC)
-    names = ["contest_start", "submit_start", "eval_start", "review_start", "reward_start", "reward_end"]
+    names = ["contest_start", "eval_start", "review_start", "reward_start", "reward_end"]
     sched = {n: iso(now - timedelta(minutes=30) + timedelta(hours=i)) for i, n in enumerate(names)}
     r = client.post("/v1/admin/challenges", headers=admin, json={
         "id": "pi05-bundle", "name": "pi0.5 bundle", "brain_id": "pi0.5-v0", "simulation": "isaacsim",

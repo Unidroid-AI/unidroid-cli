@@ -156,7 +156,7 @@ def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert r.json()["state"] == "public_live"
 
     now = datetime.now(UTC)
-    names = ["contest_start", "submit_start", "eval_start", "review_start", "reward_start", "reward_end"]
+    names = ["contest_start", "eval_start", "review_start", "reward_start", "reward_end"]
     sched = {n: iso(now - timedelta(minutes=30) + timedelta(hours=i)) for i, n in enumerate(names)}
     public_eval = "num_episodes: 10\nseeds: [1]\n"
     r = client.post("/v1/admin/challenges", headers=admin, json={

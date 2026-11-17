@@ -96,7 +96,7 @@ def submission_check(
     if challenge and not offline:
         ch = pick_challenge(api(require_key=False), challenge)
         if not ch["accepting_submissions"]:
-            if ch.get("test_mode") and ch["current_period"] in ("contest", "submit"):
+            if ch.get("test_mode") and ch["current_period"] == "contest":
                 raise ApiError(403, f"{ch['id']} is in test mode; only whitelisted accounts can submit")
             raise ApiError(409, f"{ch['id']} is in its {ch['current_period']} period; uploads are closed")
     report(_check_submission_folder(path).problems)
@@ -211,7 +211,7 @@ def _terms_and_fee(client: Api, ch: dict, yes: bool) -> None:
 def _open_challenge(client: Api, challenge: str | None) -> dict:
     ch = pick_challenge(client, challenge)
     if not ch["accepting_submissions"]:
-        if ch.get("test_mode") and ch["current_period"] in ("contest", "submit"):
+        if ch.get("test_mode") and ch["current_period"] == "contest":
             raise ApiError(403, f"{ch['id']} is in test mode; only whitelisted accounts can submit")
         raise ApiError(409, f"{ch['id']} is in its {ch['current_period']} period; uploads are closed")
     return ch

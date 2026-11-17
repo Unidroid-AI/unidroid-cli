@@ -62,7 +62,7 @@ def challenge_show(challenge_id: str, as_json: bool = typer.Option(False, "--jso
         console.print("  submit with   a submission folder: udcli submission submit --path ... --hf-repo ...")
     console.print(f"  robot         {robots_label(c.get('robots'))}")
     console.print(f"  simulation    {c.get('simulation') or '-'}")
-    for f in ("contest_start", "submit_start", "eval_start", "review_start", "reward_start", "reward_end"):
+    for f in ("contest_start", "eval_start", "review_start", "reward_start", "reward_end"):
         console.print(f"  {f:<14} {local_time(c[f])}")
     fee = c.get("fee_schedule") or {}
     fee_line = f"  fee           {tao(c['fee_rao'])} for your next upload"
