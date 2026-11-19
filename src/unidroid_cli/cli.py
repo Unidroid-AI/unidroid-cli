@@ -8,10 +8,11 @@ import click
 import typer
 from typer.core import TyperGroup
 
-from . import __version__, agent, bench, hfrepo, wallet
+from . import __version__, agent, bench, dataset, hfrepo, wallet
 from ._common import CONTEXT, STATE, console, err
 from .commands import account, auth, challenge, submission, validator
 from .commands import bench as bench_cmd
+from .commands import dataset as dataset_cmd
 from .commands.submission import docker_command
 from .http import ApiError
 
@@ -61,6 +62,7 @@ app.add_typer(account.app, name="account")
 app.add_typer(challenge.app, name="challenge")
 app.add_typer(submission.app, name="submission")
 app.add_typer(bench_cmd.app, name="bench")
+app.add_typer(dataset_cmd.app, name="dataset")
 app.add_typer(validator.app, name="validator")
 
 
@@ -94,7 +96,7 @@ def main() -> None:
     except ApiError as exc:
         err.print(f"[red]Error:[/red] {exc.detail}")
         raise SystemExit(1) from None
-    except (wallet.WalletError, bench.BenchError, hfrepo.HfRepoError) as exc:
+    except (wallet.WalletError, bench.BenchError, dataset.DatasetError, hfrepo.HfRepoError) as exc:
         err.print(f"[red]Error:[/red] {exc}")
         raise SystemExit(1) from None
     except agent.AgentError as exc:

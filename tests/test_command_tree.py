@@ -14,6 +14,8 @@ GROUPS = {
     "challenge": {"list", "show", "leaderboard"},
     "submission": {"hash", "push", "check", "eval", "submit", "resume", "list", "show"},
     "bench": {"list", "info", "download", "upload", "link", "status", "cache"},
+    "dataset": {"list", "info", "mine", "buy", "download", "upload", "uploads", "discard", "set-price", "edit",
+                "pending", "approve", "reject", "archive", "restore"},
     "validator": {"pending", "fetch"},
 }
 

@@ -23,6 +23,7 @@ lists what a group can do.
 | `challenge` | `list`, `show`, `leaderboard` | Browsing challenges |
 | `submission` | `hash`, `push`, `check`, `eval`, `submit`, `resume`, `list`, `show` | Your entries, from preparing to results |
 | `bench` | `list`, `info`, `download`, `upload`, `link`, `status`, `cache list\|info\|clear` | BenchHub benchmarks |
+| `dataset` | `list`, `info`, `mine`, `buy`, `download`, `upload`, `uploads`, `discard`, `set-price`, `edit`, `pending`, `approve`, `reject`, `archive`, `restore` | Datasets for sale |
 | `validator` | `pending`, `fetch` | Validator accounts |
 
 `--api-key` and `--api-url` work on every command, before or after the subcommand. They apply only to
@@ -115,6 +116,38 @@ API key.
 A bundle needs `manifest.yaml` with `id`, `name`, `category`, `format`,
 `description`. Optional: `robot` (for example `franka-panda`) and `robot_type` (any string, for example
 `arm` or `humanoid`). Put any revision in the id. A benchmark id is immutable.
+
+## Datasets
+
+Robot datasets for training VLA models. Anyone can browse; buying and downloading need `udcli auth login`.
+
+```bash
+udcli dataset list [--search franka] [--free] [--sort popular]
+udcli dataset info franka-pick-place-v1        # price, size, license, Hugging Face preview, what you may do
+udcli dataset buy franka-pick-place-v1         # pays from your balance (see: udcli account balance)
+udcli dataset download franka-pick-place-v1 [--out ./data] [--extract]
+udcli dataset mine
+```
+
+Downloads resume after an interruption and are checked against the published sha256. Archives are unpacked
+safely: nothing leaves the target folder.
+
+Admins upload and price datasets; a super admin approves an admin's upload (a super admin's own upload goes on
+sale once verified):
+
+```bash
+udcli dataset upload ./my-dataset --id franka-pick-place-v1 --license CC-BY-4.0 --price 25 \
+  --robot franka-panda --preview-url https://huggingface.co/datasets/org/name --info episodes=1200
+udcli dataset uploads                          # your uploads and their review state
+udcli dataset set-price franka-pick-place-v1 30
+udcli dataset pending                          # super admin
+udcli dataset approve franka-pick-place-v1 [--note ...]
+udcli dataset reject franka-pick-place-v1 --reason "..."
+udcli dataset archive franka-pick-place-v1     # off sale; buyers keep access
+```
+
+A folder is archived for you. Uploads go to R2 in parallel parts (`--jobs`) and resume when you run the same
+command again.
 
 ## Development
 
