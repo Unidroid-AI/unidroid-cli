@@ -37,9 +37,7 @@ def robots_label(robots: Optional[list]) -> str:
     return ", ".join(" ".join(x for x in (r.get("robot"), r.get("robot_type")) if x) for r in robots or []) or "-"
 
 
-def eval_summary(text: Optional[str], revealed: bool = True) -> str:
-    if not revealed:
-        return "hidden until Reward"
+def eval_summary(text: Optional[str]) -> str:
     if not text:
         return "none"
     lines = [line for line in text.splitlines() if line.strip()]
@@ -75,7 +73,7 @@ def challenge_show(challenge_id: str, as_json: bool = typer.Option(False, "--jso
     console.print(f"  task repo     {c.get('task_repo', '-')}")
     console.print(f"  eval repo     {c.get('eval_repo', '-')}")
     console.print(f"  public eval   {eval_summary(c.get('public_eval'))}")
-    console.print(f"  private eval  {eval_summary(c.get('private_eval'), c.get('private_eval_revealed', False))}")
+    console.print(f"  private eval  {eval_summary(c.get('private_eval'))}")
     console.print(f"  private sha   {c.get('private_eval_sha256', '-')}")
     for b in c.get("benchmarks", []):
         console.print(f"  benchmark     {b.get('visibility', '-')}: {b['id']} - {b['access']['rule']}",

@@ -214,7 +214,7 @@ def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert row["brain"]["id"] == "pi0.5-v0" and row["robots"] == [{"robot": "franka-panda", "robot_type": "arm"}]
     shown = run("challenge", "show", "pi05-s1").output
     assert "private: libero-hidden" in shown and "pi0.5-v0" in shown
-    assert "hidden until Reward" in shown and "seeds: [5]" not in shown
+    assert "private eval  YAML (2 lines)" in shown and "seeds: [5]" not in shown
     assert "github.com/unidroid/franka-tabletop" in shown
     assert "All checks passed" in run("submission", "check", "--path", str(root), "--challenge", "pi05-s1").output
     out = run("submission", "submit", "--path", str(root), "--hf-repo", "alice/pi05", "--yes")
