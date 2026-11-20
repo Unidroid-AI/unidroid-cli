@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "unidroid-cli"
-version = "0.2.0"
-description = "udcli - the Unidroid command line: auth, account, challenge, submission, bench and validator"
+dynamic = ["version"]
+description = "udcli - the Unidroid command line: auth, account, challenge, submission, bench, dataset and validator"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
@@ -24,6 +24,9 @@ dev = ["pytest>=8", "py-sr25519-bindings>=0.2", "ruff>=0.4"]
 
 [project.scripts]
 udcli = "unidroid_cli.cli:main"
+
+[tool.hatch.version]
+path = "src/unidroid_cli/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/unidroid_cli"]

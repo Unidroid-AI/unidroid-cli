@@ -11,7 +11,9 @@ from pathlib import Path
 
 import yaml
 
-from .http import Api, raw_client
+from . import fetch, uploads
+from .safe_extract import UnsafeArchive, safe_extract
+from .http import Api
 
 MANIFEST = "manifest.yaml"
 REQUIRED_KEYS = ("id", "name", "category", "format", "description")
@@ -38,14 +40,13 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def cached(cache_dir: Path, bench_id: str) -> Path | None:
-    meta = cache_dir / bench_id / "meta.json"
-    return meta.parent if meta.is_file() else None
+def download(api: Api, bench_id: str, cache_dir: Path, force: bool = False,
+             progress: fetch.Progress | None = None) -> Path:
+    """Download and extract a bundle; returns the extracted directory.
 
-
-def download(api: Api, bench_id: str, cache_dir: Path, force: bool = False) -> Path:
-    """Download and extract a bundle; returns the extracted directory."""
-    info = api.get(f"/v1/benchmarks/{bench_id}/download")
+    The file comes from a presigned URL with parallel, resumable range requests (see ``fetch``)."""
+    path = f"/v1/benchmarks/{bench_id}/download"
+    info = api.get(path)
     target = cache_dir / bench_id
     meta_path = target / "meta.json"
     if not force and meta_path.is_file():
@@ -53,23 +54,16 @@ def download(api: Api, bench_id: str, cache_dir: Path, force: bool = False) -> P
         if meta.get("sha256") == info["sha256"] and (target / "bundle").is_dir():
             return target / "bundle"
     target.mkdir(parents=True, exist_ok=True)
-    tmp = target / "bundle.zip.part"
-    digest = hashlib.sha256()
-    with raw_client() as client, client.stream("GET", info["url"]) as resp:
-        if resp.status_code >= 400:
-            raise BenchError(f"download failed with HTTP {resp.status_code}")
-        with tmp.open("wb") as fh:
-            for chunk in resp.iter_bytes(8 << 20):
-                digest.update(chunk)
-                fh.write(chunk)
-    if digest.hexdigest() != info["sha256"]:
-        tmp.unlink(missing_ok=True)
-        raise BenchError("sha256 mismatch: the downloaded bundle is corrupted")
     archive = target / "bundle.zip"
-    tmp.replace(archive)
+    try:
+        fetch.fetch(lambda: api.get(path), info, archive, progress=progress)
+    except fetch.FetchError as exc:
+        raise BenchError(str(exc)) from None
     shutil.rmtree(target / "bundle", ignore_errors=True)
-    with zipfile.ZipFile(archive) as zf:
-        zf.extractall(target / "bundle")
+    try:
+        safe_extract(archive, target / "bundle")
+    except UnsafeArchive as exc:
+        raise BenchError(str(exc)) from None
     meta = {k: info[k] for k in ("benchmark_id", "sha256", "size_bytes")}
     meta["source"] = info.get("source", "hosted")
     meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
@@ -117,16 +111,11 @@ def upload(api: Api, folder: Path, visibility: str, thumbnail: Path | None = Non
         size = archive.stat().st_size
         info = api.post("/v1/benchmarks/uploads", json={
             "manifest": manifest, "sha256": _sha256_file(archive), "size_bytes": size, "visibility": visibility})
-        part_size = info["part_size"]
-        parts = []
-        with archive.open("rb") as fh, raw_client() as client:
-            for part in info["parts"]:
-                fh.seek((part["part_number"] - 1) * part_size)
-                resp = client.put(part["url"], content=fh.read(part_size))
-                if resp.status_code >= 400:
-                    raise BenchError(f"upload of part {part['part_number']} failed: HTTP {resp.status_code}")
-                parts.append({"part_number": part["part_number"], "etag": resp.headers.get("ETag", "").strip('"')})
-                progress(len(parts), len(info["parts"]))
+        try:
+            parts = uploads.upload_parts(archive, info["part_size"], {p["part_number"]: p["url"] for p in info["parts"]},
+                                         progress=progress)
+        except uploads.PartUploadError as exc:
+            raise BenchError(str(exc)) from None
         return api.post(f"/v1/benchmarks/uploads/{info['benchmark_id']}/complete", json={"parts": parts})
 
 

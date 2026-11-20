@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import warnings
 from pathlib import Path
 
-# DEFAULT_API_URL = "https://api.unidroid.ai"
-DEFAULT_API_URL = "http://localhost:8000"
+DEFAULT_API_URL = "https://api.unidroid.ai"
 
 
 def home() -> Path:
@@ -28,14 +29,42 @@ def load_credentials() -> dict:
         return {}
 
 
+def _restrict_to_current_user(path: Path) -> bool:
+    """Make ``path`` readable by the current user only. Returns False when that could not be done."""
+    if os.name != "nt":
+        try:
+            path.chmod(0o600)
+            return True
+        except OSError:
+            return False
+    user = os.environ.get("USERNAME")
+    if not user:
+        return False
+    domain = os.environ.get("USERDOMAIN")
+    account = f"{domain}\\{user}" if domain else user
+    try:
+        done = subprocess.run(["icacls", str(path), "/inheritance:r", "/grant:r", f"{account}:F"],
+                              capture_output=True, timeout=30, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 0
+
+
 def save_credentials(data: dict) -> Path:
+    """Write credentials.json through a private temp file and an atomic replace, so a crash never leaves a
+    half-written file and the key is never readable by others, even briefly."""
     path = credentials_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     try:
-        path.chmod(0o600)
-    except OSError:
-        pass
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        os.close(fd)
+        if not _restrict_to_current_user(tmp):
+            warnings.warn(f"could not restrict {path} to your user; check its permissions", stacklevel=2)
+        tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
     return path
 
 

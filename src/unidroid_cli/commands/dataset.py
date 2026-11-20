@@ -25,7 +25,7 @@ from rich.progress import (
 from rich.table import Table
 
 from .. import dataset, dataset_sample, hfrepo
-from .._common import api, console, emit_json, err, group, local_time, tao
+from .._common import YES, api, confirm, console, emit_json, err, group, local_time, tao
 from ..dataset import DatasetError, human_size, tao_to_rao
 from ..http import ApiError
 
@@ -58,15 +58,20 @@ def _access_line(d: dict) -> str:
 
 
 @contextmanager
-def _bytes_bar(label: str) -> Iterator[Callable[[int, int], None]]:
+def _bytes_bar(label: str) -> Iterator[tuple[Callable[[int, int], None], Callable[[str], None]]]:
+    """A byte progress bar. Yields ``(update, phase)``; ``phase`` relabels it ("checking ...", "downloading")."""
     with Progress(TextColumn("{task.description}"), BarColumn(), TaskProgressColumn(), DownloadColumn(),
-                  TransferSpeedColumn(), TimeRemainingColumn(), console=console, transient=True) as bar:
+                  TransferSpeedColumn(), TimeRemainingColumn(), console=console, transient=True,
+                  refresh_per_second=10) as bar:
         task = bar.add_task(label, total=None)
 
         def update(done: int, total: int) -> None:
             bar.update(task, completed=done, total=total)
 
-        yield update
+        def phase(text: str) -> None:
+            bar.update(task, description=f"{text} {label}", completed=0, total=None)
+
+        yield update, phase
 
 
 @contextmanager
@@ -181,8 +186,8 @@ def dataset_download(dataset_id: str,
                      force: bool = typer.Option(False, "--force", help="download again even if intact")) -> None:
     """Download a dataset you own (login required). Resumable and sha256-verified."""
     client = api()
-    with _bytes_bar(f"downloading {dataset_id}") as progress:
-        path = dataset.download(client, dataset_id, out, force=force, progress=progress)
+    with _bytes_bar(dataset_id) as (progress, phase):
+        path = dataset.download(client, dataset_id, out, force=force, progress=progress, on_phase=phase)
     console.print(f"[green]{dataset_id}[/green] -> {path} (sha256 verified)")
     if extract:
         folder = dataset.extract(path, out / dataset_id)
@@ -255,6 +260,7 @@ def dataset_upload(
     info: list[str] = typer.Option([], "--info", help="key=value facts such as episodes=120 (repeatable)"),
     jobs: int = typer.Option(4, "--jobs", min=1, max=16, help="parallel part uploads (memory: jobs x 128 MB)"),
     confirm_rights: bool = typer.Option(False, "--confirm-rights", help="skip the rights question"),
+    yes: bool = typer.Option(False, "--yes", "-y", help="also skip the question before the sample goes public"),
 ) -> None:
     """Upload a dataset, optionally pushing an N-episode Hugging Face sample and attaching a thumbnail & clip.
 
@@ -342,11 +348,19 @@ def dataset_upload(
             if sample_frames is not None:
                 merged_info.setdefault("sample_frames", sample_frames)
             if price_rao > 0 and sample.sampled_episodes >= sample.total_episodes and sample_frames is None:
-                console.print("[yellow]Warning:[/yellow] --sample-episodes covers every episode in this paid dataset.")
+                raise DatasetError(
+                    f"--sample-episodes {sample.sampled_episodes} covers every episode of this paid dataset; the "
+                    "free public sample would hold all of it. Lower --sample-episodes or pass --sample-frames.")
             console.print(
-                f"Uploading {sample.sampled_episodes}-episode sample ({human_size(sample.total_bytes)}) "
-                f"to Hugging Face {normalized_hf}..."
-            )
+                f"Sample for Hugging Face {normalized_hf} (public): {sample.sampled_episodes} of "
+                f"{sample.total_episodes} episodes, {len(sample.files)} files, {human_size(sample.total_bytes)}")
+            for rel in sorted(sample.files)[:15]:
+                console.print(f"  {rel}", markup=False, highlight=False)
+            if len(sample.files) > 15:
+                console.print(f"  ... and {len(sample.files) - 15} more")
+            if not yes and not confirm_rights:
+                typer.confirm("Publish this sample on Hugging Face?", abort=True)
+            console.print(f"Uploading the sample to Hugging Face {normalized_hf}...")
             sha, hf_url = hfrepo.push_dataset_sample(
                 normalized_hf, sample.files, resolved_hf_token, private=False,
                 message=f"Upload {sample.sampled_episodes}-episode preview sample for {dataset_id} with udcli",
@@ -461,8 +475,9 @@ def dataset_uploads(as_json: bool = typer.Option(False, "--json")) -> None:
 
 
 @app.command("discard")
-def dataset_discard(dataset_id: str) -> None:
+def dataset_discard(dataset_id: str, yes: bool = YES) -> None:
     """Throw away your unfinished, invalid or rejected upload (admin)."""
+    confirm(f"Discard the upload {dataset_id}?", yes)
     api().delete(f"/v1/datasets/uploads/{dataset_id}")
     console.print(f"Discarded {dataset_id}.")
 
@@ -522,8 +537,9 @@ def dataset_reject(dataset_id: str, reason: str = typer.Option(..., "--reason"))
 
 
 @app.command("archive")
-def dataset_archive(dataset_id: str) -> None:
+def dataset_archive(dataset_id: str, yes: bool = YES) -> None:
     """Take a dataset off sale. Buyers keep their access (super admin only)."""
+    confirm(f"Take {dataset_id} off sale?", yes)
     d = api().post(f"/v1/admin/datasets/{dataset_id}/archive")
     console.print(f"{d['id']}: {d['status']}")
 

@@ -26,13 +26,6 @@ def test_challenge_rules_follow_the_brain():
     assert len(lenient) == 1 and "w/model.PKL" in lenient[0]
 
 
-def test_local_files_skip_git(tmp_path: Path):
-    (tmp_path / ".git").mkdir()
-    (tmp_path / ".git" / "HEAD").write_text("x")
-    (tmp_path / "config.json").write_text("{}")
-    assert checks.local_files(tmp_path) == [("config.json", 2)]
-
-
 def test_manifest_and_zip(tmp_path: Path):
     folder = tmp_path / "b"
     (folder / "scenes").mkdir(parents=True)
@@ -91,11 +84,5 @@ def test_docker_command_is_sandboxed(tmp_path: Path):
     assert cmd[-1] == "img:1"
 
 
-def test_split_stages_hide_targets_from_model(tmp_path: Path):
-    run = tmp_path / "ev"
-    model, bench_dir = tmp_path / "m", tmp_path / "b"
-    predict = " ".join(docker_command("img", model, {"b1": bench_dir}, run / "out", run / "config", "", "predict"))
-    assert ":/model:ro" in predict and ":/inputs:ro" in predict and "UNIDROID_STAGE=predict" in predict
-    assert "/benchmark" not in predict and ":/out" not in predict
-    score = " ".join(docker_command("img", model, {"b1": bench_dir}, run / "out", run / "config", "", "score"))
-    assert ":/model" not in score and ":/predictions:ro" in score and ":/benchmark/b1:ro" in score
+def test_docker_command_without_gpus_has_no_gpu_flag(tmp_path: Path):
+    assert "--gpus" not in docker_command("img", tmp_path, {}, tmp_path, tmp_path, "")

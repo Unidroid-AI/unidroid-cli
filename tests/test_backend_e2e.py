@@ -185,9 +185,9 @@ def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert "Credited" in run("account", "claim", "1-1").output
     assert "1.0000 TAO" in run("account", "balance").output
     monkeypatch.setattr(wallet, "coldkey_address", lambda name, path=None: coldkey.ss58)
-    assert "removed" in run("account", "coldkey", "remove", "--wallet", "miner").output
+    assert "removed" in run("account", "coldkey", "remove", "--wallet", "miner", "--yes").output
     run("account", "coldkey", "register", "--wallet", "miner")
-    assert "removed" in run("account", "coldkey", "remove", coldkey.ss58).output
+    assert "removed" in run("account", "coldkey", "remove", coldkey.ss58, "--yes").output
     run("account", "coldkey", "register", "--wallet", "miner")
 
     # Submission folder: hash weights, check, push to (fake) Hugging Face, upload the bundle.
@@ -201,7 +201,7 @@ def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
         files = hub.file_manifest(repo, sha, "hf_alice_readtoken")
         return hfrepo.RepoSnapshot(repo, sha, [hfrepo.RepoFile(f.path, f.hash, f.size, f.lfs) for f in files])
 
-    def fake_push(repo, files, token, *, private=True, message=""):
+    def fake_push(repo, files, token, *, private=True, message="", on_delete=None):
         content = {".gitattributes": b"* filter=lfs\n", **{p: Path(f).read_bytes() for p, f in files.items()}}
         return hub.add_commit(repo, content, private_for={"alice"} if private else None)
 
@@ -261,7 +261,7 @@ def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     # Local eval wiring (dry run).
     model = tmp_path / "model"
     model.mkdir()
-    out = run("submission", "eval", "--path", str(model), "--out", str(tmp_path / "ev"), "--dry-run",
+    out = run("submission", "eval", "--model-dir", str(model), "--out", str(tmp_path / "ev"), "--dry-run",
               "--image", "ghcr.io/unidroid/eval:1")
     assert "--network none" in out.output and "/benchmark/libero-public:ro" in out.output
     assert "ghcr.io/unidroid/eval:1" in out.output

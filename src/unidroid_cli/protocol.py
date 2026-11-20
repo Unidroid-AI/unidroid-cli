@@ -12,7 +12,6 @@ import zipfile
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-SUBMISSION_TYPE = "unidroid.submission"
 BUNDLE_SUBMISSION_TYPE = "unidroid.submission"
 BUNDLE_DATE_TIME = (1980, 1, 1, 0, 0, 0)
 BUNDLE_FILE_MODE = 0o100644
@@ -31,21 +30,6 @@ def manifest_hash(entries: Iterable[tuple[str, str]]) -> str:
 
 def git_blob_id(data: bytes) -> str:
     return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
-
-
-def submission_payload(*, challenge_id: str, hotkey: str, hf_repo: str, commit_sha: str, manifest_hash: str,
-                       nonce: str, timestamp: int) -> dict[str, Any]:
-    return {
-        "type": SUBMISSION_TYPE,
-        "challenge_id": challenge_id,
-        "hotkey": hotkey,
-        "hf_repo": hf_repo,
-        "commit_sha": commit_sha,
-        "manifest_hash": manifest_hash,
-        "terms": PUBLICATION_TERMS,
-        "nonce": nonce,
-        "timestamp": timestamp,
-    }
 
 
 def weights_digest(weights: Mapping[str, str]) -> str:

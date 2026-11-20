@@ -114,7 +114,7 @@ def weights_problems(files: list[RepoFile], declared: dict[str, str], local: dic
 
 
 def push_weights(repo: str, files: dict[str, object], token: str, *, private: bool = True,
-                 message: str = "Upload weights with udcli") -> str:
+                 message: str = "Upload weights with udcli", on_delete=None) -> str:
     """Make the repo's main branch hold exactly ``files`` (path in repo -> local file) and return the commit SHA.
 
     Files are sent with the Hub's LFS/Xet upload, which skips content the Hub already has. Files that are no
@@ -131,8 +131,10 @@ def push_weights(repo: str, files: dict[str, object], token: str, *, private: bo
             existing = []
         operations: list = [CommitOperationAdd(path_in_repo=p, path_or_fileobj=str(path))
                             for p, path in sorted(files.items())]
-        operations += [CommitOperationDelete(path_in_repo=p) for p in existing
-                       if p not in files and p not in HF_GENERATED and p != "README.md"]
+        stale = [p for p in existing if p not in files and p not in HF_GENERATED and p != "README.md"]
+        if stale and on_delete:
+            on_delete(sorted(stale))
+        operations += [CommitOperationDelete(path_in_repo=p) for p in stale]
         info = api.create_commit(repo, operations=operations, commit_message=message)
     except HfRepoError:
         raise

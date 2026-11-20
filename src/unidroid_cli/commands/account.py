@@ -9,7 +9,7 @@ import typer
 from rich.table import Table
 
 from .. import protocol, wallet
-from .._common import api, console, emit_json, group, local_time, tao
+from .._common import YES, api, confirm, console, emit_json, group, local_time, tao
 
 app = group("Balance, ledger, TAO deposits and registered coldkeys.")
 coldkey_app = group("Coldkeys whose transfers credit your balance.")
@@ -105,6 +105,7 @@ def coldkey_remove(
     coldkey: Optional[str] = typer.Argument(None, help="SS58 address to unregister."),
     wallet_name: Optional[str] = typer.Option(None, "--wallet", help="Bittensor wallet; uses its coldkey address."),
     wallet_path: Optional[str] = typer.Option(None, "--wallet-path"),
+    yes: bool = YES,
 ) -> None:
     """Unregister a coldkey. Later transfers from it no longer credit this account."""
     if coldkey and wallet_name:
@@ -112,5 +113,6 @@ def coldkey_remove(
     ss58 = wallet.coldkey_address(wallet_name, wallet_path) if wallet_name else coldkey
     if not ss58:
         raise typer.BadParameter("Pass the coldkey SS58 address, or --wallet.")
+    confirm(f"Unregister coldkey {ss58}? Its later transfers will not credit your balance.", yes)
     api().delete(f"/v1/account/coldkeys/{quote(ss58, safe='')}")
     console.print(f"[green]Coldkey {ss58} removed.[/green]")

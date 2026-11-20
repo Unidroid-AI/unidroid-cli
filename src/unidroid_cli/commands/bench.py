@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Optional
 
 import typer
+from rich.progress import BarColumn, DownloadColumn, Progress, TextColumn, TimeRemainingColumn, TransferSpeedColumn
 from rich.table import Table
 
 from .. import bench, config
@@ -65,7 +66,14 @@ def bench_download(refs: list[str] = typer.Argument(..., help="benchmark id"),
     client = api()
     root = config.bench_cache_dir(str(cache_dir) if cache_dir else None)
     for ref in refs:
-        path = bench.download(client, ref, root, force=force)
+        with Progress(TextColumn("{task.description}"), BarColumn(), DownloadColumn(), TransferSpeedColumn(),
+                      TimeRemainingColumn(), console=console, transient=True) as bar:
+            task = bar.add_task(ref, total=None)
+
+            def report(done: int, total: int, task=task, bar=bar) -> None:
+                bar.update(task, completed=done, total=total)
+
+            path = bench.download(client, ref, root, force=force, progress=report)
         console.print(f"[green]{ref}[/green] -> {path}")
 
 

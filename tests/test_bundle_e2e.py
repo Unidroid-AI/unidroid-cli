@@ -54,7 +54,7 @@ def test_submit_bundle_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.M
 
     pushes = []
 
-    def fake_push(repo, files, token, *, private=True, message=""):
+    def fake_push(repo, files, token, *, private=True, message="", on_delete=None):
         pushes.append(repo)
         content = {".gitattributes": b"* filter=lfs\n", **{p: Path(f).read_bytes() for p, f in files.items()}}
         return hub.add_commit(repo, content, private_for={"alice"} if private else None)
