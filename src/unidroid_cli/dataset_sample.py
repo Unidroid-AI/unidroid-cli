@@ -1,0 +1,594 @@
+"""Dataset folder inspection, N-episode sample extraction for Hugging Face, and preview media extraction."""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from .dataset import DatasetError, human_size, iter_dataset_files
+
+# Matches episode_000000.parquet, videos/cam/episode_000000.mp4, ep_0.hdf5, demo-001/rgb.png, traj_12.npz, etc.
+_EPISODE_RE = re.compile(r"(?:^|/)(?:episode|ep|demo|traj|trajectory)[_-]?(\d+)(?=\.|/|$)", re.IGNORECASE)
+_SHARD_RE = re.compile(r"[-_](\d{4,6})(?:-of-\d+)?\.(?:parquet|tfrecord|tar|jsonl|bin|hdf5|h5|npz)$", re.IGNORECASE)
+_EPISODE_CONTAINERS = {"episodes", "demos", "trajectories", "data"}
+_META_EXTS = {".json", ".yaml", ".yml", ".txt", ".md", ".csv"}
+_META_MAX_BYTES = 10 * 1024 * 1024
+_VIDEO_EXTS = {".mp4", ".webm"}
+_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
+
+# Standard SPDX-ish identifiers Hugging Face accepts in dataset card YAML frontmatter; others map to "other".
+_HF_KNOWN_LICENSES = {
+    "apache-2.0", "bsd-2-clause", "bsd-3-clause", "cc-by-4.0", "cc-by-nc-4.0",
+    "cc-by-nc-sa-4.0", "cc-by-sa-4.0", "cc0-1.0", "gpl-3.0", "isc", "mit", "odc-by", "unlicense",
+}
+
+
+@dataclass
+class FolderInspection:
+    files: list[Path]
+    episodes: dict[int, list[Path]]
+    metadata_files: list[Path]
+    info_json: dict[str, Any] = field(default_factory=dict)
+    auto_info: dict[str, Any] = field(default_factory=dict)
+    fps: float = 30.0
+    cameras: list[str] = field(default_factory=list)
+
+    @property
+    def total_episodes(self) -> int:
+        declared = self.info_json.get("total_episodes")
+        if isinstance(declared, int) and declared > 0 and not self.episodes:
+            return declared
+        return len(self.episodes)
+
+
+@dataclass
+class SampleSummary:
+    files: dict[str, Path]  # posix path in HF repo -> local file path
+    sampled_episodes: int
+    total_episodes: int
+    total_bytes: int
+    sampled_frames: int | None = None
+
+
+def _read_json(path: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return {}
+
+
+def _is_meta_file(rel_posix: str, path: Path) -> bool:
+    parts = rel_posix.split("/")
+    if parts[0] == "meta":
+        return path.stat().st_size <= _META_MAX_BYTES
+    if len(parts) == 1:
+        upper = parts[0].upper()
+        if upper.startswith(("README", "LICENSE", "NOTICE", "CITATION")) or path.suffix.lower() in _META_EXTS:
+            return path.stat().st_size <= _META_MAX_BYTES
+    return False
+
+
+def inspect_folder(folder: Path, exclude: set[Path] | None = None) -> FolderInspection:
+    """Scan a dataset directory for episodes, metadata, camera names and catalog facts."""
+    if not folder.is_dir():
+        raise DatasetError(f"{folder} is not a directory")
+    files = iter_dataset_files(folder, exclude=exclude)
+    if not files:
+        raise DatasetError(f"{folder} contains no dataset files")
+
+    info_path = folder / "meta" / "info.json"
+    info_json = _read_json(info_path) if info_path.is_file() else {}
+
+    episodes: dict[int, list[Path]] = {}
+    meta_files: list[Path] = []
+    other_files: list[Path] = []
+
+    # Pass 1: explicit episode/demo/trajectory numbering anywhere in relative path.
+    for path in files:
+        rel = path.relative_to(folder).as_posix()
+        if _is_meta_file(rel, path):
+            meta_files.append(path)
+            continue
+        match = _EPISODE_RE.search(rel)
+        if match:
+            episodes.setdefault(int(match.group(1)), []).append(path)
+        else:
+            other_files.append(path)
+
+    # Pass 2: shard numbering (e.g. shard-00000-of-00100.parquet) if no explicit episode names existed.
+    if not episodes and other_files:
+        still_other: list[Path] = []
+        for path in other_files:
+            rel = path.relative_to(folder).as_posix()
+            match = _SHARD_RE.search(rel)
+            if match:
+                episodes.setdefault(int(match.group(1)), []).append(path)
+            else:
+                still_other.append(path)
+        other_files = still_other
+
+    # Pass 3: subdirectories inside episodes/demos/data, or each data file as one unit.
+    if not episodes and other_files:
+        by_group: dict[str, list[Path]] = {}
+        for path in other_files:
+            parts = path.relative_to(folder).parts
+            if len(parts) >= 3 and parts[0].lower() in _EPISODE_CONTAINERS:
+                key = f"{parts[0]}/{parts[1]}"
+            elif len(parts) >= 2 and parts[0].lower() not in ("meta", "videos", "images"):
+                key = parts[0]
+            else:
+                key = path.relative_to(folder).as_posix()
+            by_group.setdefault(key, []).append(path)
+        for idx, (_, group_paths) in enumerate(sorted(by_group.items())):
+            episodes[idx] = group_paths
+    elif episodes and other_files:
+        # Small shared assets (calibration, urdf, stats) stay with metadata if reasonably small.
+        for path in other_files:
+            if path.stat().st_size <= _META_MAX_BYTES:
+                meta_files.append(path)
+
+    fps_raw = info_json.get("fps")
+    fps = float(fps_raw) if isinstance(fps_raw, (int, float)) and fps_raw > 0 else 30.0
+
+    cameras: list[str] = []
+    features = info_json.get("features")
+    if isinstance(features, dict):
+        for feat_name, spec in features.items():
+            if isinstance(spec, dict) and spec.get("dtype") in ("video", "image"):
+                cameras.append(feat_name)
+    if not cameras:
+        cam_set: set[str] = set()
+        for path in files:
+            parts = path.relative_to(folder).parts
+            if len(parts) >= 3 and parts[0] == "videos" and path.suffix.lower() in _VIDEO_EXTS:
+                # videos/chunk-000/<camera>/episode_000000.mp4 or videos/<camera>/episode_000000.mp4
+                cam_set.add(parts[2] if parts[1].startswith("chunk-") and len(parts) >= 4 else parts[1])
+        cameras = sorted(cam_set)
+
+    auto_info: dict[str, Any] = {}
+    total_eps = info_json.get("total_episodes") if isinstance(info_json.get("total_episodes"), int) else len(episodes)
+    if total_eps > 0:
+        auto_info["episodes"] = total_eps
+    if isinstance(info_json.get("total_frames"), int) and info_json["total_frames"] > 0:
+        auto_info["frames"] = info_json["total_frames"]
+    if isinstance(fps_raw, (int, float)) and fps_raw > 0:
+        auto_info["fps"] = int(fps_raw) if float(fps_raw).is_integer() else round(float(fps_raw), 2)
+    if cameras:
+        auto_info["cameras"] = len(cameras)
+
+    return FolderInspection(
+        files=files,
+        episodes=dict(sorted(episodes.items())),
+        metadata_files=meta_files,
+        info_json=info_json,
+        auto_info=auto_info,
+        fps=fps,
+        cameras=cameras,
+    )
+
+
+def _slice_parquet(src: Path, dst: Path, max_rows: int) -> int:
+    try:
+        import pyarrow.parquet as pq  # type: ignore[import-not-found]
+    except ImportError:
+        raise DatasetError(
+            f"--sample-frames requires pyarrow to slice {src.name}; "
+            "install pyarrow (`pip install pyarrow`) or omit --sample-frames to upload full episodes"
+        ) from None
+    table = pq.read_table(src)
+    sliced = table.slice(0, max_rows)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    pq.write_table(sliced, dst)
+    return int(sliced.num_rows)
+
+
+def _slice_jsonl(src: Path, dst: Path, max_rows: int) -> int:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    kept = 0
+    with src.open("r", encoding="utf-8") as inp, dst.open("w", encoding="utf-8", newline="\n") as out:
+        for line in inp:
+            if not line.strip():
+                continue
+            out.write(line if line.endswith("\n") else line + "\n")
+            kept += 1
+            if kept >= max_rows:
+                break
+    return kept
+
+
+def _trim_video(src: Path, dst: Path, seconds: float) -> None:
+    if shutil.which("ffmpeg") is None:
+        raise DatasetError(
+            f"--sample-frames requires ffmpeg on PATH to trim {src.name}; "
+            "install ffmpeg or omit --sample-frames to upload full episodes"
+        )
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    duration = f"{max(0.1, seconds):.3f}"
+    cmd = [
+        "ffmpeg", "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
+        "-i", str(src), "-t", duration,
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
+        "-an", "-movflags", "+faststart", str(dst),
+    ]
+    try:
+        subprocess.run(cmd, check=True, capture_output=True, timeout=180)
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+        raise DatasetError(f"failed to trim preview video {src.name}: {exc}") from exc
+
+
+def _filter_episode_jsonl(src: Path, dst: Path, selected: set[int], sample_frames: int | None) -> int | None:
+    """Filter LeRobot meta/episodes.jsonl or episodes_stats.jsonl to selected episode_index values."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    total_frames = 0
+    saw_length = False
+    with src.open("r", encoding="utf-8") as inp, dst.open("w", encoding="utf-8", newline="\n") as out:
+        for raw in inp:
+            line = raw.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                out.write(raw if raw.endswith("\n") else raw + "\n")
+                continue
+            idx = obj.get("episode_index")
+            if isinstance(idx, int) and idx not in selected:
+                continue
+            if sample_frames is not None and isinstance(obj.get("length"), int):
+                obj["length"] = min(obj["length"], sample_frames)
+            if isinstance(obj.get("length"), int):
+                total_frames += int(obj["length"])
+                saw_length = True
+            out.write(json.dumps(obj, ensure_ascii=False) + "\n")
+    return total_frames if saw_length else None
+
+
+def _hf_license_slug(license_str: str) -> str:
+    slug = license_str.strip().lower()
+    return slug if slug in _HF_KNOWN_LICENSES else "other"
+
+
+def render_sample_readme(
+    *,
+    dataset_id: str,
+    name: str,
+    description: str,
+    license_name: str,
+    robot: str,
+    robot_type: str,
+    modality: str,
+    sampled_episodes: int,
+    total_episodes: int,
+    sample_frames: int | None,
+    full_size_bytes: int | None,
+    info: dict[str, Any],
+) -> str:
+    """Build a Hugging Face Dataset Card (YAML frontmatter + markdown overview) for the sample repository."""
+    hf_license = _hf_license_slug(license_name)
+    tags = ["unidroid", "robotics"]
+    for extra in (robot, robot_type, modality):
+        cleaned = re.sub(r"[^a-z0-9-]+", "-", extra.lower()).strip("-")
+        if cleaned and cleaned not in tags:
+            tags.append(cleaned)
+    frontmatter = [
+        "---",
+        f"license: {hf_license}",
+        *([] if hf_license != "other" else [f"license_name: {json.dumps(license_name)}"]),
+        "task_categories:",
+        "  - robotics",
+        "tags:",
+        *[f"  - {t}" for t in tags],
+        "---",
+        "",
+    ]
+    slice_note = f" (first {sample_frames} frames per episode)" if sample_frames else ""
+    total_note = f" of **{total_episodes}** total episodes" if total_episodes > sampled_episodes else ""
+    size_note = f" ({human_size(full_size_bytes)} full archive)" if full_size_bytes else ""
+
+    lines = [
+        *frontmatter,
+        f"# {name} (Preview Sample)",
+        "",
+        f"> **Free preview sample** containing **{sampled_episodes}** episode{'s' if sampled_episodes != 1 else ''}"
+        f"{slice_note}{total_note}{size_note} from the **`{dataset_id}`** dataset on [Unidroid](https://unidroid.ai/datasets/{dataset_id}).",
+        "",
+    ]
+    if description.strip():
+        lines += [description.strip(), ""]
+
+    facts: list[tuple[str, str]] = [
+        ("Dataset ID", f"`{dataset_id}`"),
+        ("Sample episodes", f"{sampled_episodes}" + (f" / {total_episodes}" if total_episodes else "")),
+        ("License", license_name),
+    ]
+    robot_desc = " · ".join(x for x in (robot, robot_type) if x)
+    if robot_desc:
+        facts.append(("Robot", robot_desc))
+    if modality:
+        facts.append(("Modality", modality))
+    for k, v in info.items():
+        if k in ("sample_episodes", "sample_frames"):
+            continue
+        facts.append((k.replace("_", " ").title(), json.dumps(v) if isinstance(v, (dict, list)) else str(v)))
+
+    lines += [
+        "## Dataset Summary",
+        "",
+        "| Field | Value |",
+        "| --- | --- |",
+        *[f"| {k} | {v} |" for k, v in facts],
+        "",
+        "## Full Dataset Access",
+        "",
+        "Use `udcli` (`pip install unidroid-cli`) to inspect, purchase, and download the complete dataset archive:",
+        "",
+        "```bash",
+        f"udcli dataset info {dataset_id}",
+        f"udcli dataset buy {dataset_id}",
+        f"udcli dataset download {dataset_id} --extract",
+        "```",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def build_sample(
+    folder: Path,
+    out_dir: Path,
+    *,
+    sample_episodes: int = 1,
+    sample_frames: int | None = None,
+    inspection: FolderInspection | None = None,
+    dataset_id: str,
+    name: str,
+    description: str = "",
+    license_name: str = "CC-BY-4.0",
+    robot: str = "",
+    robot_type: str = "",
+    modality: str = "",
+    info: dict[str, Any] | None = None,
+    full_size_bytes: int | None = None,
+    exclude: set[Path] | None = None,
+) -> SampleSummary:
+    """Materialize an N-episode preview sample into ``out_dir`` ready to commit to Hugging Face."""
+    if sample_episodes < 1:
+        raise DatasetError("--sample-episodes must be at least 1")
+    if sample_frames is not None and sample_frames < 1:
+        raise DatasetError("--sample-frames must be at least 1")
+
+    insp = inspection or inspect_folder(folder, exclude=exclude)
+    if not insp.episodes:
+        raise DatasetError(f"{folder}: could not find any episodes to sample")
+
+    episode_keys = list(insp.episodes.keys())
+    chosen_keys = episode_keys[:sample_episodes]
+    chosen_set = set(chosen_keys)
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    repo_files: dict[str, Path] = {}
+    sliced_rows_total = 0
+    counted_parquet = False
+    sampled_video_count = 0
+
+    # 1. Copy (or slice) every file belonging to the selected N episodes.
+    for ep_idx in chosen_keys:
+        for src in insp.episodes[ep_idx]:
+            rel = src.relative_to(folder).as_posix()
+            dst = out_dir / rel
+            suffix = src.suffix.lower()
+            if suffix in _VIDEO_EXTS:
+                sampled_video_count += 1
+            if sample_frames is not None and suffix == ".parquet":
+                sliced_rows_total += _slice_parquet(src, dst, sample_frames)
+                counted_parquet = True
+                repo_files[rel] = dst
+            elif sample_frames is not None and suffix == ".jsonl":
+                sliced_rows_total += _slice_jsonl(src, dst, sample_frames)
+                repo_files[rel] = dst
+            elif sample_frames is not None and suffix in _VIDEO_EXTS:
+                _trim_video(src, dst, sample_frames / insp.fps)
+                repo_files[rel] = dst
+            elif sample_frames is None:
+                # Zero-copy reference straight to the source file when unmodified!
+                repo_files[rel] = src
+            else:
+                repo_files[rel] = src
+
+    # 2. Copy/adapt metadata files (rewriting LeRobot episode counts so loaders work out of the box).
+    jsonl_frames: int | None = None
+    for src in insp.metadata_files:
+        rel = src.relative_to(folder).as_posix()
+        if rel.upper() == "README.MD":
+            continue  # replaced by the generated sample Dataset Card below
+        if rel in ("meta/episodes.jsonl", "meta/episodes_stats.jsonl"):
+            dst = out_dir / rel
+            frames = _filter_episode_jsonl(src, dst, chosen_set, sample_frames)
+            if rel == "meta/episodes.jsonl" and frames is not None:
+                jsonl_frames = frames
+            repo_files[rel] = dst
+        elif rel == "meta/info.json" and insp.info_json:
+            dst = out_dir / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            patched = dict(insp.info_json)
+            patched["total_episodes"] = len(chosen_keys)
+            known_frames = jsonl_frames if jsonl_frames is not None else (sliced_rows_total if counted_parquet else None)
+            if known_frames is not None:
+                patched["total_frames"] = known_frames
+            if "total_videos" in patched and sampled_video_count:
+                patched["total_videos"] = sampled_video_count
+            if isinstance(patched.get("splits"), dict):
+                patched["splits"] = {"train": f"0:{len(chosen_keys)}"}
+            dst.write_text(json.dumps(patched, indent=2) + "\n", encoding="utf-8")
+            repo_files[rel] = dst
+        else:
+            repo_files[rel] = src
+
+    sampled_frames = jsonl_frames if jsonl_frames is not None else (sliced_rows_total if counted_parquet else None)
+    if sampled_frames is not None and (out_dir / "meta" / "info.json").is_file() and insp.info_json:
+        # Ensure meta/info.json has jsonl_frames even if meta/info.json was visited before meta/episodes.jsonl.
+        patched = _read_json(out_dir / "meta" / "info.json")
+        if patched.get("total_frames") != sampled_frames:
+            patched["total_frames"] = sampled_frames
+            (out_dir / "meta" / "info.json").write_text(json.dumps(patched, indent=2) + "\n", encoding="utf-8")
+
+    # 3. Always include a clear Hugging Face Dataset Card README.md.
+    readme = out_dir / "README.md"
+    readme.write_text(
+        render_sample_readme(
+            dataset_id=dataset_id,
+            name=name,
+            description=description,
+            license_name=license_name,
+            robot=robot,
+            robot_type=robot_type,
+            modality=modality,
+            sampled_episodes=len(chosen_keys),
+            total_episodes=insp.total_episodes,
+            sample_frames=sample_frames,
+            full_size_bytes=full_size_bytes,
+            info=info or insp.auto_info,
+        ),
+        encoding="utf-8",
+    )
+    repo_files["README.md"] = readme
+
+    total_bytes = sum(p.stat().st_size for p in repo_files.values())
+    return SampleSummary(
+        files=repo_files,
+        sampled_episodes=len(chosen_keys),
+        total_episodes=insp.total_episodes,
+        total_bytes=total_bytes,
+        sampled_frames=sampled_frames,
+    )
+
+
+def _probe_duration(video: Path) -> float | None:
+    if shutil.which("ffprobe") is None:
+        return None
+    try:
+        proc = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+             "-of", "default=noprint_wrappers=1:nokey=1", str(video)],
+            check=True, capture_output=True, text=True, timeout=15,
+        )
+        val = float(proc.stdout.strip())
+        return val if val > 0 else None
+    except (OSError, ValueError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        return None
+
+
+def auto_extract_media(
+    folder: Path,
+    out_dir: Path,
+    *,
+    inspection: FolderInspection | None = None,
+    clip_seconds: float = 15.0,
+    need_cover: bool = True,
+    need_video: bool = True,
+    exclude: set[Path] | None = None,
+) -> tuple[Path | None, Path | None]:
+    """Extract a thumbnail image and/or short preview MP4 clip from the first episode of ``folder``."""
+    insp = inspection or inspect_folder(folder, exclude=exclude)
+    ordered_paths: list[Path] = []
+    for ep_paths in insp.episodes.values():
+        ordered_paths.extend(ep_paths)
+    ordered_paths.extend(p for p in insp.files if p not in set(ordered_paths))
+
+    videos = [p for p in ordered_paths if p.suffix.lower() in _VIDEO_EXTS]
+    images = [p for p in ordered_paths if p.suffix.lower() in _IMAGE_EXTS]
+
+    # Videos belonging to the very first episode (for multi-camera side-by-side preview when >=2 views exist).
+    first_ep_videos: list[Path] = []
+    if insp.episodes:
+        first_ep = next(iter(insp.episodes.values()))
+        first_ep_videos = [p for p in first_ep if p.suffix.lower() in _VIDEO_EXTS]
+    if not first_ep_videos and videos:
+        first_ep_videos = [videos[0]]
+
+    has_ffmpeg = shutil.which("ffmpeg") is not None
+    out_dir.mkdir(parents=True, exist_ok=True)
+    cover_out: Path | None = None
+    video_out: Path | None = None
+
+    if need_cover:
+        if first_ep_videos and has_ffmpeg:
+            primary = first_ep_videos[0]
+            dur = _probe_duration(primary)
+            seek_s = min(2.0, dur * 0.3) if dur else 0.0
+            candidate = out_dir / "cover.png"
+            cmd = [
+                "ffmpeg", "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
+                *(["-ss", f"{seek_s:.2f}"] if seek_s > 0 else []),
+                "-i", str(primary), "-frames:v", "1", str(candidate),
+            ]
+            try:
+                subprocess.run(cmd, check=True, capture_output=True, timeout=60)
+            except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                pass
+            if candidate.is_file() and candidate.stat().st_size > 0:
+                cover_out = candidate
+        if cover_out is None and images:
+            cover_out = images[0]
+        if cover_out is None:
+            raise DatasetError(
+                "--auto-media could not generate a thumbnail (no image files found, or ffmpeg is missing); "
+                "pass --thumbnail <file> or install ffmpeg"
+            )
+
+    if need_video:
+        if not first_ep_videos:
+            raise DatasetError(
+                "--auto-media could not find an MP4/WebM episode video in the folder; pass --video <file>"
+            )
+        primary = first_ep_videos[0]
+        if not has_ffmpeg:
+            # If the raw first-episode video is already under 50 MB, upload it directly; server transcodes it.
+            if primary.stat().st_size <= 50 * 1024 * 1024:
+                video_out = primary
+            else:
+                raise DatasetError(
+                    "--auto-media needs ffmpeg on PATH to trim a short preview clip; "
+                    "install ffmpeg or pass --video <file>"
+                )
+        else:
+            clip_dur = f"{max(1.0, min(clip_seconds, 30.0)):.2f}"
+            candidate = out_dir / "preview.mp4"
+            if len(first_ep_videos) >= 2:
+                # Try a 2-camera side-by-side 720p preview clip first (e.g. exterior + wrist view).
+                side_cmd = [
+                    "ffmpeg", "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
+                    "-t", clip_dur, "-i", str(first_ep_videos[0]),
+                    "-t", clip_dur, "-i", str(first_ep_videos[1]),
+                    "-filter_complex",
+                    "[0:v]scale=-2:480[v0];[1:v]scale=-2:480[v1];"
+                    "[v0][v1]hstack=inputs=2,scale=w='min(1280,iw)':h='min(720,ih)':force_original_aspect_ratio=decrease,"
+                    "scale=trunc(iw/2)*2:trunc(ih/2)*2[v]",
+                    "-map", "[v]", "-c:v", "libx264", "-preset", "veryfast", "-crf", "26",
+                    "-pix_fmt", "yuv420p", "-an", "-movflags", "+faststart", str(candidate),
+                ]
+                try:
+                    subprocess.run(side_cmd, check=True, capture_output=True, timeout=180)
+                except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                    candidate.unlink(missing_ok=True)
+            if not candidate.is_file() or candidate.stat().st_size == 0:
+                single_cmd = [
+                    "ffmpeg", "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
+                    "-t", clip_dur, "-i", str(primary),
+                    "-vf", "scale=w='min(1280,iw)':h='min(720,ih)':force_original_aspect_ratio=decrease,"
+                           "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "26",
+                    "-pix_fmt", "yuv420p", "-an", "-movflags", "+faststart", str(candidate),
+                ]
+                try:
+                    subprocess.run(single_cmd, check=True, capture_output=True, timeout=180)
+                except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+                    raise DatasetError(f"--auto-media failed to build preview clip: {exc}") from exc
+            video_out = candidate
+
+    return cover_out, video_out

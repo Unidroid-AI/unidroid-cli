@@ -1,8 +1,9 @@
-"""Dataset client: resumable, sha256-verified downloads and resumable multipart uploads of one archive."""
+"""Dataset client: resumable, sha256-verified downloads, resumable multipart uploads, and media uploads."""
 
 from __future__ import annotations
 
 import hashlib
+import json
 import tarfile
 import tempfile
 import threading
@@ -11,7 +12,9 @@ import zipfile
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
+from fnmatch import fnmatch
 from pathlib import Path
 
 import httpx
@@ -21,11 +24,24 @@ from .http import Api, ApiError, raw_client
 TAO = 1_000_000_000
 FORMATS = {".tar.gz": "tar.gz", ".tgz": "tar.gz", ".tar": "tar", ".zip": "zip"}
 CHUNK = 8 << 20
+IMAGE_MAX_BYTES = 5 * 1024 * 1024
+VIDEO_MAX_BYTES = 50 * 1024 * 1024
+JUNK_NAMES = (".DS_Store", "Thumbs.db", "*.swp", "*.swo", "*~")
+JUNK_DIRS = {".cache", ".git", "__pycache__"}
+STAGING_PREFIX = ".udcli-upload-"
+FIXED_ZIP_TIME = (1980, 1, 1, 0, 0, 0)
 Progress = Callable[[int, int], None]
 
 
 class DatasetError(Exception):
     pass
+
+
+@dataclass(frozen=True)
+class PreparedArchive:
+    path: Path
+    sha256: str | None = None
+    reused_staged: bool = False
 
 
 def tao_to_rao(text: str) -> int:
@@ -165,7 +181,7 @@ def extract(archive: Path, target: Path) -> Path:
     return target
 
 
-# ---------------------------------------------------------------- upload
+# ---------------------------------------------------------------- archive & upload
 
 def detect_format(path: Path) -> str:
     name = path.name.lower()
@@ -175,16 +191,85 @@ def detect_format(path: Path) -> str:
     raise DatasetError(f"{path.name}: expected a folder or a .zip, .tar or .tar.gz archive")
 
 
-def build_archive(folder: Path, out: Path, progress: Callable[[int, int], None] | None = None) -> None:
-    """Zip a folder without recompressing it: parquet and video are already compressed."""
-    files = sorted(p for p in folder.rglob("*") if p.is_file())
+def _is_junk(rel_parts: tuple[str, ...]) -> bool:
+    if any(part in JUNK_DIRS or part.startswith(STAGING_PREFIX) for part in rel_parts):
+        return True
+    name = rel_parts[-1]
+    return any(fnmatch(name, pat) for pat in JUNK_NAMES)
+
+
+def iter_dataset_files(folder: Path, exclude: set[Path] | None = None) -> list[Path]:
+    """Sorted files inside ``folder``, skipping OS/editor/VCS junk and any explicit exclusions."""
+    excluded = {p.resolve() for p in (exclude or set())}
+    files: list[Path] = []
+    for path in folder.rglob("*"):
+        if not path.is_file():
+            continue
+        rel_parts = path.relative_to(folder).parts
+        if _is_junk(rel_parts):
+            continue
+        if excluded and path.resolve() in excluded:
+            continue
+        files.append(path)
+    return sorted(files, key=lambda p: p.relative_to(folder).as_posix())
+
+
+class _HashingStreamWriter:
+    """Non-seekable sequential writer that computes SHA-256 while ZipFile writes the archive once."""
+
+    def __init__(self, fh):
+        self._fh = fh
+        self._pos = 0
+        self.digest = hashlib.sha256()
+
+    def write(self, data: bytes | memoryview) -> int:
+        raw = bytes(data)
+        n = self._fh.write(raw)
+        self.digest.update(raw[:n])
+        self._pos += n
+        return n
+
+    def tell(self) -> int:
+        return self._pos
+
+    def flush(self) -> None:
+        self._fh.flush()
+
+    def seekable(self) -> bool:
+        return False
+
+
+def build_archive(folder: Path, out: Path, progress: Callable[[int, int], None] | None = None,
+                  *, exclude: set[Path] | None = None) -> str:
+    """Zip a folder deterministically without recompressing it, returning its SHA-256 computed in one pass."""
+    files = iter_dataset_files(folder, exclude=exclude)
     if not files:
         raise DatasetError(f"{folder} contains no files")
-    with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as zf:
-        for i, path in enumerate(files, 1):
-            zf.write(path, path.relative_to(folder).as_posix())
-            if progress:
-                progress(i, len(files))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with out.open("wb") as raw_fh:
+        writer = _HashingStreamWriter(raw_fh)
+        with zipfile.ZipFile(writer, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as zf:  # type: ignore[arg-type]
+            for i, path in enumerate(files, 1):
+                rel = path.relative_to(folder).as_posix()
+                size = path.stat().st_size
+                zinfo = zipfile.ZipInfo(filename=rel, date_time=FIXED_ZIP_TIME)
+                zinfo.compress_type = zipfile.ZIP_STORED
+                zinfo.external_attr = 0o644 << 16
+                with path.open("rb") as src, zf.open(zinfo, "w", force_zip64=size >= 0xFFFFFFFF) as dst:
+                    for chunk in iter(lambda: src.read(CHUNK), b""):
+                        dst.write(chunk)
+                if progress:
+                    progress(i, len(files))
+        writer.flush()
+    return writer.digest.hexdigest()
+
+
+def _folder_fingerprint(folder: Path, files: list[Path]) -> str:
+    digest = hashlib.sha256()
+    for path in files:
+        st = path.stat()
+        digest.update(f"{path.relative_to(folder).as_posix()}\0{st.st_size}\0{st.st_mtime_ns}\n".encode())
+    return digest.hexdigest()
 
 
 def _put_part(api: Api, client: httpx.Client, dataset_id: str, path: Path, number: int, part_size: int, url: str,
@@ -223,14 +308,15 @@ def _resumable(api: Api, dataset_id: str, sha: str, size: int) -> dict | None:
     return None
 
 
-def upload(api: Api, archive: Path, meta: dict, *, jobs: int = 4, attempts: int = 5,
+def upload(api: Api, archive: Path, meta: dict, *, sha256: str | None = None, jobs: int = 4, attempts: int = 5,
            progress: Progress | None = None, on_resume: Callable[[int, int], None] | None = None) -> dict:
     """Upload one archive. Running it again after an interruption continues with the parts still missing.
 
     ``meta`` holds the catalog fields (id, name, license, price_rao, ...). Memory use is about
     ``jobs`` times the part size (128 MB by default).
     """
-    size, sha = archive.stat().st_size, sha256_file(archive)
+    size = archive.stat().st_size
+    sha = sha256 or sha256_file(archive)
     dataset_id = meta["id"]
     body = {**meta, "format": detect_format(archive), "sha256": sha, "size_bytes": size}
     status = _resumable(api, dataset_id, sha, size)
@@ -270,7 +356,8 @@ def upload(api: Api, archive: Path, meta: dict, *, jobs: int = 4, attempts: int 
 
 
 @contextmanager
-def archive_for(source: Path, progress: Callable[[int, int], None] | None = None) -> Iterator[Path]:
+def archive_for(source: Path, progress: Callable[[int, int], None] | None = None, *,
+                exclude: set[Path] | None = None) -> Iterator[Path]:
     """The archive to upload: the file itself, or a temporary zip of the folder (removed afterwards)."""
     if source.is_file():
         detect_format(source)
@@ -280,5 +367,114 @@ def archive_for(source: Path, progress: Callable[[int, int], None] | None = None
         raise DatasetError(f"{source} not found")
     with tempfile.TemporaryDirectory(prefix="udcli-dataset-") as tmp:
         out = Path(tmp) / f"{source.resolve().name}.zip"
-        build_archive(source, out, progress)
+        build_archive(source, out, progress, exclude=exclude)
         yield out
+
+
+@contextmanager
+def prepared_archive(
+    source: Path,
+    dataset_id: str,
+    *,
+    work_dir: Path | None = None,
+    exclude: set[Path] | None = None,
+    progress: Callable[[int, int], None] | None = None,
+) -> Iterator[PreparedArchive]:
+    """Prepare an archive with single-pass SHA-256 and resumable staging on interruptions.
+
+    When ``source`` is a directory, the ZIP is staged next to the folder (or in ``work_dir``) rather than
+    ``/tmp``. If the upload fails mid-way, the staged ZIP and its SHA-256 sidecar are kept so re-running the
+    command resumes immediately without re-zipping or re-hashing; on success, both are deleted.
+    """
+    if source.is_file():
+        detect_format(source)
+        yield PreparedArchive(path=source, sha256=None, reused_staged=False)
+        return
+    if not source.is_dir():
+        raise DatasetError(f"{source} not found")
+
+    files = iter_dataset_files(source, exclude=exclude)
+    if not files:
+        raise DatasetError(f"{source} contains no files")
+    fingerprint = _folder_fingerprint(source, files)
+
+    stage_root = (work_dir or source.resolve().parent)
+    stage_root.mkdir(parents=True, exist_ok=True)
+    zip_path = stage_root / f"{STAGING_PREFIX}{dataset_id}.zip"
+    meta_path = stage_root / f"{STAGING_PREFIX}{dataset_id}.json"
+
+    reused = False
+    sha: str | None = None
+    if zip_path.is_file() and meta_path.is_file():
+        try:
+            saved = json.loads(meta_path.read_text(encoding="utf-8"))
+            st = zip_path.stat()
+            if (saved.get("fingerprint") == fingerprint
+                    and saved.get("size_bytes") == st.st_size
+                    and saved.get("mtime_ns") == st.st_mtime_ns
+                    and isinstance(saved.get("sha256"), str)
+                    and len(saved["sha256"]) == 64):
+                sha = saved["sha256"]
+                reused = True
+        except (OSError, ValueError, TypeError):
+            reused = False
+
+    if not reused:
+        part_zip = stage_root / f"{STAGING_PREFIX}{dataset_id}.zip.tmp"
+        try:
+            sha = build_archive(source, part_zip, progress, exclude=exclude)
+            part_zip.replace(zip_path)
+            st = zip_path.stat()
+            meta_path.write_text(
+                json.dumps({"fingerprint": fingerprint, "sha256": sha,
+                            "size_bytes": st.st_size, "mtime_ns": st.st_mtime_ns}),
+                encoding="utf-8",
+            )
+        except BaseException:
+            part_zip.unlink(missing_ok=True)
+            raise
+
+    yield PreparedArchive(path=zip_path, sha256=sha, reused_staged=reused)
+    # Reached only when the caller's upload succeeded without raising: clean up the staged archive.
+    zip_path.unlink(missing_ok=True)
+    meta_path.unlink(missing_ok=True)
+
+
+# ---------------------------------------------------------------- preview media (thumbnail & short video clip)
+
+def detect_media_type(kind: str, path: Path) -> str:
+    """Validate file existence, size cap and magic bytes for ``cover`` or ``video``; return Content-Type."""
+    label = "thumbnail" if kind == "cover" else "preview video"
+    if not path.is_file():
+        raise DatasetError(f"{label} not found: {path}")
+    size = path.stat().st_size
+    if size == 0:
+        raise DatasetError(f"{label} is empty: {path}")
+    limit = VIDEO_MAX_BYTES if kind == "video" else IMAGE_MAX_BYTES
+    if size > limit:
+        raise DatasetError(f"{label} {path.name} is {human_size(size)}; maximum is {limit // (1024 * 1024)} MB")
+    with path.open("rb") as fh:
+        head = fh.read(16)
+    if kind == "cover":
+        if head.startswith(b"\x89PNG\r\n\x1a\n"):
+            return "image/png"
+        if head.startswith(b"\xff\xd8\xff"):
+            return "image/jpeg"
+        if len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+            return "image/webp"
+        raise DatasetError(f"{path.name}: thumbnail must be a PNG, JPEG or WebP image")
+    if len(head) >= 8 and head[4:8] == b"ftyp":
+        return "video/mp4"
+    if head.startswith(b"\x1a\x45\xdf\xa3"):
+        return "video/webm"
+    raise DatasetError(f"{path.name}: preview video must be an MP4 or WebM clip")
+
+
+def upload_media(api: Api, dataset_id: str, kind: str, path: Path) -> dict:
+    content_type = detect_media_type(kind, path)
+    return api.put(f"/v1/datasets/{dataset_id}/media/{kind}", content=path.read_bytes(),
+                   headers={"Content-Type": content_type})
+
+
+def delete_media(api: Api, dataset_id: str, kind: str) -> dict:
+    return api.delete(f"/v1/datasets/{dataset_id}/media/{kind}")

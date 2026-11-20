@@ -23,7 +23,7 @@ lists what a group can do.
 | `challenge` | `list`, `show`, `leaderboard` | Browsing challenges |
 | `submission` | `hash`, `push`, `check`, `eval`, `submit`, `resume`, `list`, `show` | Your entries, from preparing to results |
 | `bench` | `list`, `info`, `download`, `upload`, `link`, `status`, `cache list\|info\|clear` | BenchHub benchmarks |
-| `dataset` | `list`, `info`, `mine`, `buy`, `download`, `upload`, `uploads`, `discard`, `set-price`, `edit`, `pending`, `approve`, `reject`, `archive`, `restore` | Datasets for sale |
+| `dataset` | `list`, `info`, `mine`, `buy`, `download`, `upload`, `media`, `uploads`, `discard`, `set-price`, `edit`, `pending`, `approve`, `reject`, `archive`, `restore` | Datasets for sale |
 | `validator` | `pending`, `fetch` | Validator accounts |
 
 `--api-key` and `--api-url` work on every command, before or after the subcommand. They apply only to
@@ -137,7 +137,9 @@ sale once verified):
 
 ```bash
 udcli dataset upload ./my-dataset --id franka-pick-place-v1 --license CC-BY-4.0 --price 25 \
-  --robot franka-panda --preview-url https://huggingface.co/datasets/org/name --info episodes=1200
+  --robot franka-panda --hf-repo unidroid/franka-pick-place-v1-sample --sample-episodes 3 \
+  --thumbnail ./cover.png --video ./preview.mp4
+udcli dataset media franka-pick-place-v1 --thumbnail ./new-cover.png --video ./clip.mp4
 udcli dataset uploads                          # your uploads and their review state
 udcli dataset set-price franka-pick-place-v1 30
 udcli dataset pending                          # super admin
@@ -146,8 +148,12 @@ udcli dataset reject franka-pick-place-v1 --reason "..."
 udcli dataset archive franka-pick-place-v1     # off sale; buyers keep access
 ```
 
-A folder is archived for you. Uploads go to R2 in parallel parts (`--jobs`) and resume when you run the same
-command again.
+When `--hf-repo` is given, `udcli` extracts `N` episodes (`--sample-episodes N`, plus optional `--sample-frames`
+to slice each episode), rewrites LeRobot `meta/` counts so the sample loads directly, generates a Dataset Card
+`README.md`, and pushes the free sample to Hugging Face using your local token (`--hf-token`, `HF_TOKEN`, or
+`hf auth login`; never sent to Unidroid). Pass `--auto-media` to extract a thumbnail and short preview clip
+from the dataset folder automatically. The full folder is packaged deterministically as a store-only ZIP, uploaded
+to R2 in parallel parts (`--jobs`), and resumes without re-zipping when you run the same command again.
 
 ## Development
 

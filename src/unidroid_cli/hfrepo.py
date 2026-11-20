@@ -3,8 +3,16 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
+import re
 
 from . import protocol
+
+DATASET_REPO_RE = re.compile(r"^[A-Za-z0-9][\w.-]{0,95}/[\w.-]{1,96}$")
+_HF_DATASET_PREFIXES = (
+    "https://huggingface.co/datasets/",
+    "https://www.huggingface.co/datasets/",
+)
 
 
 @dataclass(frozen=True)
@@ -131,3 +139,62 @@ def push_weights(repo: str, files: dict[str, object], token: str, *, private: bo
     except Exception as exc:  # noqa: BLE001
         raise HfRepoError(f"upload to {repo} failed: {exc}") from exc
     return info.oid
+
+
+def normalize_dataset_repo(repo: str) -> str:
+    """Accept either ``<org>/<name>`` or ``https://huggingface.co/datasets/<org>/<name>``."""
+    cleaned = repo.strip().rstrip("/")
+    for prefix in _HF_DATASET_PREFIXES:
+        if cleaned.lower().startswith(prefix):
+            parts = cleaned[len(prefix):].split("/")
+            if len(parts) >= 2:
+                cleaned = f"{parts[0]}/{parts[1]}"
+            break
+    if not DATASET_REPO_RE.match(cleaned):
+        raise HfRepoError(f"{repo!r}: expected a Hugging Face dataset repo in <org>/<name> form")
+    return cleaned
+
+
+def dataset_url(repo: str) -> str:
+    return f"https://huggingface.co/datasets/{normalize_dataset_repo(repo)}"
+
+
+def verify_write_token(token: str) -> dict:
+    """Confirm the token authenticates on Hugging Face and is not explicitly read-only."""
+    from huggingface_hub import HfApi
+
+    try:
+        who = HfApi(token=token).whoami()
+    except Exception as exc:  # noqa: BLE001
+        raise HfRepoError(f"invalid Hugging Face token: {exc}") from exc
+    role = ((who.get("auth") or {}).get("accessToken") or {}).get("role")
+    if role == "read":
+        raise HfRepoError("this Hugging Face token is read-only; pass a token with write permission")
+    return who
+
+
+def push_dataset_sample(repo: str, files: dict[str, Path], token: str, *, private: bool = False,
+                        message: str = "Upload dataset sample preview with udcli") -> tuple[str, str]:
+    """Create or update a Hugging Face dataset repo so ``main`` holds ``files``. Returns (commit_sha, url)."""
+    from huggingface_hub import CommitOperationAdd, CommitOperationDelete, HfApi
+
+    repo_id = normalize_dataset_repo(repo)
+    api = HfApi(token=token)
+    try:
+        api.create_repo(repo_id, private=private, exist_ok=True, repo_type="dataset")
+        try:
+            existing_info = api.dataset_info(repo_id, revision="main", token=token)
+            existing = [sib.rfilename for sib in (existing_info.siblings or [])]
+        except Exception:  # noqa: BLE001 - empty or brand-new repo
+            existing = []
+        operations: list = [CommitOperationAdd(path_in_repo=p, path_or_fileobj=str(path))
+                            for p, path in sorted(files.items())]
+        operations += [CommitOperationDelete(path_in_repo=p) for p in existing
+                       if p not in files and p not in HF_GENERATED]
+        info = api.create_commit(repo_id, operations=operations, commit_message=message, repo_type="dataset")
+    except HfRepoError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise HfRepoError(f"sample upload to Hugging Face dataset {repo_id} failed: {exc}") from exc
+    return info.oid, dataset_url(repo_id)
+

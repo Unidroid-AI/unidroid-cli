@@ -1,23 +1,33 @@
-"""udcli dataset: browse, buy and download datasets; upload and review them (admins)."""
+"""udcli dataset: browse, buy and download datasets; upload, attach media/samples, and review them (admins)."""
 
 from __future__ import annotations
 
 import json
 import re
+import sys
+import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Optional
 
 import typer
-from rich.progress import BarColumn, DownloadColumn, Progress, TaskProgressColumn, TextColumn, TimeRemainingColumn
-from rich.progress import TransferSpeedColumn
 from rich.markup import escape
+from rich.progress import (
+    BarColumn,
+    DownloadColumn,
+    Progress,
+    TaskProgressColumn,
+    TextColumn,
+    TimeRemainingColumn,
+    TransferSpeedColumn,
+)
 from rich.table import Table
 
-from .. import dataset
-from .._common import api, console, emit_json, group, local_time, tao
+from .. import dataset, dataset_sample, hfrepo
+from .._common import api, console, emit_json, err, group, local_time, tao
 from ..dataset import DatasetError, human_size, tao_to_rao
+from ..http import ApiError
 
 app = group("Datasets for sale. Anyone can browse; buying and downloading need a login; admins upload.")
 
@@ -90,8 +100,9 @@ def dataset_list(q: Optional[str] = typer.Option(None, "--search", "-s", help="t
     table = Table("id", "name", "robot", "modality", "size", "price", "sold", "you")
     for d in page["items"]:
         you = "owned" if d["purchased"] else "free" if d["price_rao"] == 0 else "-"
-        table.add_row(d["id"], escape(d["name"]), escape(d["robot_type"] or d["robot"] or "-"), escape(d["modality"] or "-"),
-                      human_size(d["size_bytes"]), price_label(d["price_rao"]), str(d["purchase_count"]), you)
+        table.add_row(d["id"], escape(d["name"]), escape(d["robot_type"] or d["robot"] or "-"),
+                      escape(d["modality"] or "-"), human_size(d["size_bytes"]), price_label(d["price_rao"]),
+                      str(d["purchase_count"]), you)
     console.print(table)
     shown = offset + len(page["items"])
     console.print(f"{shown} of {page['total']}" + (f" (use --offset {shown} for more)" if shown < page["total"] else ""))
@@ -99,7 +110,7 @@ def dataset_list(q: Optional[str] = typer.Option(None, "--search", "-s", help="t
 
 @app.command("info")
 def dataset_info(dataset_id: str, as_json: bool = typer.Option(False, "--json")) -> None:
-    """Price, size, license, preview link, and whether you can download it. No login needed."""
+    """Price, size, license, preview media/link, and whether you can download it. No login needed."""
     d = api(require_key=False).get(f"/v1/datasets/{dataset_id}")
     if as_json:
         return emit_json(d)
@@ -116,6 +127,10 @@ def dataset_info(dataset_id: str, as_json: bool = typer.Option(False, "--json"))
         console.print(f"  {key}: {value}", markup=False)
     if d.get("preview_url"):
         console.print(f"  free preview: {d['preview_url']}", markup=False)
+    if d.get("cover_url"):
+        console.print(f"  thumbnail: {d['cover_url']}", markup=False)
+    if d.get("video_url"):
+        console.print(f"  preview clip: {d['video_url']}", markup=False)
     console.print(f"  sha256 {d['sha256']}", markup=False)
     if d.get("review_note"):
         console.print(f"  note: {d['review_note']}", markup=False)
@@ -174,7 +189,7 @@ def dataset_download(dataset_id: str,
         console.print(f"unpacked to {folder}")
 
 
-# ---------------------------------------------------------------- upload (admin)
+# ---------------------------------------------------------------- upload and media (admin)
 
 def _slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:64]
@@ -193,44 +208,234 @@ def _info_items(items: list[str]) -> dict:
     return out
 
 
+def _resolve_hf_write_token(explicit: str | None) -> str:
+    token = hfrepo.local_token(explicit)
+    if not token and sys.stdin.isatty():
+        token = typer.prompt("Hugging Face write token", hide_input=True).strip()
+    if not token:
+        raise DatasetError("pass --hf-token, set HF_TOKEN, or run `hf auth login`")
+    hfrepo.verify_write_token(token)
+    return token
+
+
 @app.command("upload")
 def dataset_upload(
-    source: Path = typer.Argument(..., help="a folder, or a .zip / .tar / .tar.gz archive"),
+    source: Path = typer.Argument(..., help="a dataset folder, or a .zip / .tar / .tar.gz archive"),
     license: str = typer.Option(..., "--license", help="terms of use, e.g. CC-BY-4.0"),
     price: str = typer.Option(..., "--price", help="price in TAO (0 for free)"),
     dataset_id: Optional[str] = typer.Option(None, "--id", help="default: the folder or file name"),
     name: Optional[str] = typer.Option(None, "--name", help="display name; default: the id"),
     description: str = typer.Option("", "--description"),
-    robot: str = typer.Option("", "--robot"), robot_type: str = typer.Option("", "--robot-type"),
+    robot: str = typer.Option("", "--robot"),
+    robot_type: str = typer.Option("", "--robot-type"),
     modality: str = typer.Option("", "--modality"),
-    preview_url: Optional[str] = typer.Option(None, "--preview-url", help="Hugging Face dataset page with a sample"),
+    preview_url: Optional[str] = typer.Option(
+        None, "--preview-url", help="existing Hugging Face dataset page (set automatically when --hf-repo is used)"),
+    hf_repo: Optional[str] = typer.Option(
+        None, "--hf-repo", help="Hugging Face dataset repo (<org>/<name>) to push a free sample preview"),
+    hf_token: Optional[str] = typer.Option(
+        None, "--hf-token", envvar="HF_TOKEN",
+        help="Hugging Face write token (defaults to HF_TOKEN or `hf auth login`; never sent to Unidroid)"),
+    sample_episodes: int = typer.Option(
+        1, "--sample-episodes", "-n", min=1,
+        help="number of episodes (N) to upload to --hf-repo as a sample preview"),
+    sample_frames: Optional[int] = typer.Option(
+        None, "--sample-frames", min=1,
+        help="optional max frames per sampled episode (uploads a portion of each sampled episode)"),
+    thumbnail: Optional[Path] = typer.Option(
+        None, "--thumbnail", help="cover image (PNG, JPEG or WebP, up to 5 MB)"),
+    video: Optional[Path] = typer.Option(
+        None, "--video", help="short preview clip (MP4 or WebM, up to 50 MB)"),
+    auto_media: bool = typer.Option(
+        False, "--auto-media", help="extract missing thumbnail and/or preview clip automatically from the folder"),
+    clip_seconds: float = typer.Option(
+        15.0, "--clip-seconds", min=1.0, max=30.0, help="clip length in seconds for --auto-media"),
+    work_dir: Optional[Path] = typer.Option(
+        None, "--work-dir", help="folder where the staged .zip is built (default: parent of source folder)"),
     info: list[str] = typer.Option([], "--info", help="key=value facts such as episodes=120 (repeatable)"),
     jobs: int = typer.Option(4, "--jobs", min=1, max=16, help="parallel part uploads (memory: jobs x 128 MB)"),
     confirm_rights: bool = typer.Option(False, "--confirm-rights", help="skip the rights question"),
 ) -> None:
-    """Upload a dataset (admin or super admin). Run the same command again to resume an interrupted upload.
+    """Upload a dataset, optionally pushing an N-episode Hugging Face sample and attaching a thumbnail & clip.
 
-    A super admin's dataset goes on sale once it verifies. An admin's waits for a super admin to approve it.
-    A folder is zipped first, which needs free disk space; pass an existing archive to avoid that.
+    Run the same command again to resume an interrupted upload. A super admin's dataset goes on sale once it
+    verifies; an admin's waits for a super admin to approve it.
     """
+    if not source.exists():
+        raise DatasetError(f"{source} not found")
+    if (hf_repo or auto_media) and not source.is_dir():
+        raise DatasetError("--hf-repo and --auto-media require a dataset folder rather than a pre-built archive")
+    price_rao = tao_to_rao(price)
+    explicit_info = _info_items(info)
+
+    normalized_hf: str | None = None
+    resolved_hf_token: str | None = None
+    if hf_repo:
+        normalized_hf = hfrepo.normalize_dataset_repo(hf_repo)
+        expected_url = hfrepo.dataset_url(normalized_hf)
+        if preview_url and preview_url.strip() and preview_url.strip().rstrip("/") != expected_url:
+            raise DatasetError("pass either --hf-repo (to upload a sample) or --preview-url, not both")
+        preview_url = expected_url
+
+    if thumbnail is not None:
+        dataset.detect_media_type("cover", thumbnail)
+    if video is not None:
+        dataset.detect_media_type("video", video)
+
     client = api()
     dataset_id = dataset_id or _slug(source.resolve().name.split(".")[0])
-    meta = {"id": dataset_id, "name": name or dataset_id, "description": description, "license": license,
-            "robot": robot, "robot_type": robot_type, "modality": modality, "preview_url": preview_url,
-            "info": _info_items(info), "price_rao": tao_to_rao(price)}
+    display_name = name or dataset_id
     if client.get("/v1/auth/me")["role"] not in ("admin", "super_admin"):  # before hashing gigabytes
         raise DatasetError("only admins and super admins can upload datasets")
+    if normalized_hf:
+        resolved_hf_token = _resolve_hf_write_token(hf_token)
+
     if not confirm_rights:
         typer.confirm("Do you confirm you have the right to sell this data and that it holds no personal "
                       "information its subjects have not agreed to share?", abort=True)
-    meta["rights_confirmed"] = True
-    with dataset.archive_for(source) as archive:
-        console.print(f"Uploading {dataset_id}: {human_size(archive.stat().st_size)}, price {price_label(meta['price_rao'])}")
-        with _count_bar("hashing and uploading parts") as progress:
-            result = dataset.upload(
-                client, archive, meta, jobs=jobs, progress=progress,
-                on_resume=lambda have, total: console.print(f"Resuming: {have}/{total} parts already stored"))
+
+    # Exclude explicit thumbnail/video files if the admin placed them inside the dataset folder.
+    excluded_media = {p.resolve() for p in (thumbnail, video) if p is not None}
+    insp = dataset_sample.inspect_folder(source, exclude=excluded_media) if source.is_dir() else None
+    merged_info = {**(insp.auto_info if insp else {}), **explicit_info}
+    inferred_robot_type = robot_type or (
+        str(insp.info_json["robot_type"])
+        if insp and isinstance(insp.info_json.get("robot_type"), str) and not robot
+        else ""
+    )
+
+    with tempfile.TemporaryDirectory(prefix="udcli-preview-") as preview_tmp:
+        tmp_root = Path(preview_tmp)
+        cover_path, video_path = thumbnail, video
+
+        if auto_media and insp is not None and (cover_path is None or video_path is None):
+            gen_cover, gen_video = dataset_sample.auto_extract_media(
+                source, tmp_root / "media", inspection=insp, clip_seconds=clip_seconds,
+                need_cover=cover_path is None, need_video=video_path is None, exclude=excluded_media,
+            )
+            cover_path = cover_path or gen_cover
+            video_path = video_path or gen_video
+            if cover_path is not None:
+                dataset.detect_media_type("cover", cover_path)
+            if video_path is not None:
+                dataset.detect_media_type("video", video_path)
+
+        if normalized_hf and resolved_hf_token and insp is not None:
+            raw_folder_bytes = sum(p.stat().st_size for p in insp.files)
+            sample = dataset_sample.build_sample(
+                source, tmp_root / "sample",
+                sample_episodes=sample_episodes,
+                sample_frames=sample_frames,
+                inspection=insp,
+                dataset_id=dataset_id,
+                name=display_name,
+                description=description,
+                license_name=license,
+                robot=robot,
+                robot_type=inferred_robot_type,
+                modality=modality,
+                info=merged_info,
+                full_size_bytes=raw_folder_bytes,
+                exclude=excluded_media,
+            )
+            merged_info.setdefault("sample_episodes", sample.sampled_episodes)
+            if sample_frames is not None:
+                merged_info.setdefault("sample_frames", sample_frames)
+            if price_rao > 0 and sample.sampled_episodes >= sample.total_episodes and sample_frames is None:
+                console.print("[yellow]Warning:[/yellow] --sample-episodes covers every episode in this paid dataset.")
+            console.print(
+                f"Uploading {sample.sampled_episodes}-episode sample ({human_size(sample.total_bytes)}) "
+                f"to Hugging Face {normalized_hf}..."
+            )
+            sha, hf_url = hfrepo.push_dataset_sample(
+                normalized_hf, sample.files, resolved_hf_token, private=False,
+                message=f"Upload {sample.sampled_episodes}-episode preview sample for {dataset_id} with udcli",
+            )
+            preview_url = hf_url
+            console.print(f"[green]Sample preview[/green] -> {hf_url} (commit {sha[:8]})", highlight=False)
+
+        meta = {
+            "id": dataset_id,
+            "name": display_name,
+            "description": description,
+            "license": license,
+            "robot": robot,
+            "robot_type": inferred_robot_type,
+            "modality": modality,
+            "preview_url": preview_url,
+            "info": merged_info,
+            "price_rao": price_rao,
+            "rights_confirmed": True,
+        }
+
+        with _count_bar("packaging dataset folder") as pack_bar:
+            with dataset.prepared_archive(
+                source, dataset_id, work_dir=work_dir, exclude=excluded_media, progress=pack_bar,
+            ) as prep:
+                if prep.reused_staged:
+                    console.print(f"Reusing staged archive {prep.path.name}")
+                console.print(
+                    f"Uploading {dataset_id}: {human_size(prep.path.stat().st_size)}, "
+                    f"price {price_label(meta['price_rao'])}"
+                )
+                with _count_bar("uploading archive parts") as upload_bar:
+                    result = dataset.upload(
+                        client, prep.path, meta, sha256=prep.sha256, jobs=jobs, progress=upload_bar,
+                        on_resume=lambda have, total: console.print(f"Resuming: {have}/{total} parts already stored"),
+                    )
+
+        for kind, media_file, flag in (("cover", cover_path, "--thumbnail"), ("video", video_path, "--video")):
+            if media_file is None:
+                continue
+            label = "thumbnail" if kind == "cover" else "preview clip"
+            try:
+                result = dataset.upload_media(client, dataset_id, kind, media_file)
+                console.print(f"[green]Attached {label}[/green] ({human_size(media_file.stat().st_size)})")
+            except (ApiError, DatasetError) as exc:
+                _print_outcome(result)
+                err.print(
+                    f"[red]Warning:[/red] the archive is uploaded, but {label} failed ({exc}). "
+                    f"Retry just the media with: udcli dataset media {dataset_id} {flag} {media_file}"
+                )
+                raise SystemExit(1) from None
+
     _print_outcome(result)
+
+
+@app.command("media")
+def dataset_media(
+    dataset_id: str,
+    thumbnail: Optional[Path] = typer.Option(None, "--thumbnail", help="upload or replace cover (PNG, JPEG or WebP)"),
+    video: Optional[Path] = typer.Option(None, "--video", help="upload or replace preview clip (MP4 or WebM)"),
+    remove_thumbnail: bool = typer.Option(False, "--remove-thumbnail", help="delete the cover image"),
+    remove_video: bool = typer.Option(False, "--remove-video", help="delete the preview clip"),
+) -> None:
+    """Upload, replace or remove a dataset's thumbnail image and short preview video clip (admin)."""
+    if thumbnail and remove_thumbnail:
+        raise DatasetError("pass either --thumbnail or --remove-thumbnail, not both")
+    if video and remove_video:
+        raise DatasetError("pass either --video or --remove-video, not both")
+    if not any((thumbnail, video, remove_thumbnail, remove_video)):
+        raise DatasetError("nothing to change: pass --thumbnail, --video, --remove-thumbnail or --remove-video")
+    if thumbnail is not None:
+        dataset.detect_media_type("cover", thumbnail)
+    if video is not None:
+        dataset.detect_media_type("video", video)
+
+    client = api()
+    d: dict | None = None
+    if remove_thumbnail:
+        d = dataset.delete_media(client, dataset_id, "cover")
+        console.print(f"Removed thumbnail from {dataset_id}.")
+    if thumbnail is not None:
+        d = dataset.upload_media(client, dataset_id, "cover", thumbnail)
+        console.print(f"[green]Uploaded thumbnail[/green] for {dataset_id}: {d.get('cover_url')}", highlight=False)
+    if remove_video:
+        d = dataset.delete_media(client, dataset_id, "video")
+        console.print(f"Removed preview clip from {dataset_id}.")
+    if video is not None:
+        d = dataset.upload_media(client, dataset_id, "video", video)
+        console.print(f"[green]Uploaded preview clip[/green] for {dataset_id}: {d.get('video_url')}", highlight=False)
 
 
 def _print_outcome(d: dict) -> None:
@@ -328,4 +533,3 @@ def dataset_restore(dataset_id: str) -> None:
     """Put an archived dataset back on sale (super admin only)."""
     d = api().post(f"/v1/admin/datasets/{dataset_id}/restore")
     console.print(f"{d['id']}: {d['status']}")
-

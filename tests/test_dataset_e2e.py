@@ -215,3 +215,184 @@ def test_detect_format():
     assert dataset.detect_format(Path("x.zip")) == "zip" and dataset.detect_format(Path("x.tar")) == "tar"
     with pytest.raises(dataset.DatasetError):
         dataset.detect_format(Path("x.rar"))
+
+
+def _sample_png(color: tuple[int, int, int] = (40, 120, 220)) -> bytes:
+    from PIL import Image
+
+    im = Image.new("RGB", (640, 360), color)
+    buf = io.BytesIO()
+    im.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def make_lerobot_folder(root: Path, episodes: int = 5) -> Path:
+    (root / "meta").mkdir(parents=True)
+    (root / "data" / "chunk-000").mkdir(parents=True)
+    (root / "videos" / "chunk-000" / "observation.images.top").mkdir(parents=True)
+    (root / ".DS_Store").write_bytes(b"junk")
+
+    (root / "meta" / "info.json").write_text(json.dumps({
+        "codebase_version": "v2.1",
+        "robot_type": "franka",
+        "fps": 30,
+        "total_episodes": episodes,
+        "total_frames": episodes * 100,
+        "total_videos": episodes,
+        "splits": {"train": f"0:{episodes}"},
+        "features": {
+            "observation.images.top": {"dtype": "video", "shape": [480, 640, 3]},
+            "action": {"dtype": "float32", "shape": [7]},
+        },
+    }), encoding="utf-8")
+    (root / "meta" / "tasks.jsonl").write_text(
+        json.dumps({"task_index": 0, "task": "pick up the red cube"}) + "\n", encoding="utf-8"
+    )
+    ep_lines = [
+        json.dumps({"episode_index": i, "tasks": ["pick up the red cube"], "length": 100})
+        for i in range(episodes)
+    ]
+    (root / "meta" / "episodes.jsonl").write_text("\n".join(ep_lines) + "\n", encoding="utf-8")
+
+    fake_mp4 = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 256
+    for i in range(episodes):
+        rows = "\n".join(json.dumps({"episode_index": i, "frame_index": f}) for f in range(100)) + "\n"
+        (root / "data" / "chunk-000" / f"episode_{i:06d}.jsonl").write_text(rows, encoding="utf-8")
+        (root / "videos" / "chunk-000" / "observation.images.top" / f"episode_{i:06d}.mp4").write_bytes(fake_mp4)
+    return root
+
+
+def test_upload_with_hf_n_episode_sample_and_media(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):  # noqa: F811
+    import zipfile
+
+    from unidroid_backend.services import media as backend_media
+    from unidroid_cli import hfrepo
+
+    client, *_ = backend
+    root = signup(client, ADMIN)
+    login_as(client, root["token"])
+
+    # Allow video upload even on test machines without ffmpeg installed.
+    monkeypatch.setattr(backend_media, "prepare_video", lambda data: data)
+
+    pushed: dict = {}
+
+    def fake_verify(token: str) -> dict:
+        if token == "hf_readonly":
+            raise hfrepo.HfRepoError("this Hugging Face token is read-only; pass a token with write permission")
+        return {"name": "unidroid", "auth": {"accessToken": {"role": "write"}}}
+
+    def fake_push_sample(repo: str, files: dict[str, Path], token: str, *, private: bool = False,
+                         message: str = "") -> tuple[str, str]:
+        pushed["repo"] = repo
+        pushed["token"] = token
+        pushed["private"] = private
+        pushed["files"] = {k: Path(v).read_bytes() for k, v in files.items()}
+        return "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4", hfrepo.dataset_url(repo)
+
+    monkeypatch.setattr(hfrepo, "verify_write_token", fake_verify)
+    monkeypatch.setattr(hfrepo, "push_dataset_sample", fake_push_sample)
+
+    folder = make_lerobot_folder(tmp_path / "franka-cube", episodes=5)
+    # Place thumbnail and preview clip right inside the folder to verify they are excluded from the paid ZIP!
+    thumb = folder / "cover.png"
+    thumb.write_bytes(_sample_png())
+    clip = folder / "preview.mp4"
+    clip.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"\x01" * 200)
+
+    # Read-only HF token fails immediately at preflight before zipping or uploading.
+    bad_tok = run(
+        "dataset", "upload", str(folder), "--license", "CC-BY-4.0", "--price", "1.5",
+        "--hf-repo", "unidroid/franka-cube-sample", "--hf-token", "hf_readonly",
+        "--sample-episodes", "2", "--confirm-rights", ok=False,
+    )
+    assert bad_tok.exit_code == 1 and "read-only" in failure(bad_tok)
+
+    # Upload 2 episodes (sliced to 25 frames each) to HF + full 5-episode ZIP + thumbnail + video clip.
+    # Omit --sample-frames on the first run so MP4s need no local ffmpeg, then test --sample-frames separately.
+    out = run(
+        "dataset", "upload", str(folder),
+        "--license", "CC-BY-4.0",
+        "--price", "1.5",
+        "--hf-repo", "https://huggingface.co/datasets/unidroid/franka-cube-sample",
+        "--hf-token", "hf_write_ok",
+        "--sample-episodes", "2",
+        "--thumbnail", str(thumb),
+        "--video", str(clip),
+        "--confirm-rights",
+    )
+    assert "Sample preview -> https://huggingface.co/datasets/unidroid/franka-cube-sample" in out.output
+    assert "Attached thumbnail" in out.output and "Attached preview clip" in out.output
+    assert "franka-cube: approved" in out.output
+
+    # Check what was pushed to Hugging Face: exactly 2 episodes (0 and 1), rewritten meta, and Dataset Card.
+    assert pushed["repo"] == "unidroid/franka-cube-sample" and pushed["private"] is False
+    hf_paths = set(pushed["files"])
+    assert "data/chunk-000/episode_000000.jsonl" in hf_paths
+    assert "data/chunk-000/episode_000001.jsonl" in hf_paths
+    assert "data/chunk-000/episode_000002.jsonl" not in hf_paths
+    assert "videos/chunk-000/observation.images.top/episode_000000.mp4" in hf_paths
+    assert "videos/chunk-000/observation.images.top/episode_000001.mp4" in hf_paths
+    assert "videos/chunk-000/observation.images.top/episode_000002.mp4" not in hf_paths
+    assert "README.md" in hf_paths and b"license: cc-by-4.0" in pushed["files"]["README.md"]
+    sample_info = json.loads(pushed["files"]["meta/info.json"])
+    assert sample_info["total_episodes"] == 2 and sample_info["total_frames"] == 200
+    assert sample_info["splits"] == {"train": "0:2"}
+    ep_rows = [json.loads(line) for line in pushed["files"]["meta/episodes.jsonl"].decode().splitlines() if line]
+    assert [r["episode_index"] for r in ep_rows] == [0, 1]
+
+    # Check catalog view & `udcli dataset info` output.
+    shown = client.get("/v1/datasets/franka-cube").json()
+    assert shown["preview_url"] == "https://huggingface.co/datasets/unidroid/franka-cube-sample"
+    assert shown["cover_url"].startswith("/v1/media/datasets/franka-cube/cover_")
+    assert shown["video_url"].startswith("/v1/media/datasets/franka-cube/video_")
+    assert shown["info"]["episodes"] == 5 and shown["info"]["sample_episodes"] == 2
+    assert shown["info"]["fps"] == 30 and shown["info"]["cameras"] == 1
+    assert shown["robot_type"] == "franka"
+    info_out = run("dataset", "info", "franka-cube").output
+    assert shown["cover_url"] in info_out and shown["video_url"] in info_out
+
+    # Check the full archive in storage: contains all 5 episodes, excludes .DS_Store, cover.png and preview.mp4.
+    dl_dir = tmp_path / "dl-full"
+    run("dataset", "download", "franka-cube", "--out", str(dl_dir))
+    with zipfile.ZipFile(dl_dir / "franka-cube.zip") as zf:
+        names = set(zf.namelist())
+    assert len([n for n in names if n.startswith("data/chunk-000/episode_")]) == 5
+    assert ".DS_Store" not in names and "cover.png" not in names and "preview.mp4" not in names
+
+    # Standalone `udcli dataset media` replaces and removes media cleanly.
+    thumb2 = tmp_path / "cover2.png"
+    thumb2.write_bytes(_sample_png((200, 50, 50)))
+    replaced = run("dataset", "media", "franka-cube", "--thumbnail", str(thumb2)).output
+    assert "Uploaded thumbnail" in replaced
+    assert client.get("/v1/datasets/franka-cube").json()["cover_url"] != shown["cover_url"]
+    run("dataset", "media", "franka-cube", "--remove-thumbnail", "--remove-video")
+    cleared = client.get("/v1/datasets/franka-cube").json()
+    assert cleared["cover_url"] is None and cleared["video_url"] is None
+
+
+def test_sample_builder_frame_slicing(tmp_path: Path):
+    from unidroid_cli import dataset_sample
+
+    src = tmp_path / "traj-set"
+    (src / "meta").mkdir(parents=True)
+    (src / "data").mkdir(parents=True)
+    (src / "meta" / "info.json").write_text(json.dumps({"fps": 20, "total_episodes": 3, "total_frames": 300}))
+    (src / "meta" / "episodes.jsonl").write_text(
+        "\n".join(json.dumps({"episode_index": i, "length": 100}) for i in range(3)) + "\n"
+    )
+    for i in range(3):
+        (src / "data" / f"episode_{i:06d}.jsonl").write_text(
+            "\n".join(json.dumps({"step": s}) for s in range(100)) + "\n"
+        )
+
+    sample = dataset_sample.build_sample(
+        src, tmp_path / "out", sample_episodes=2, sample_frames=15,
+        dataset_id="traj-set", name="Traj Set", license_name="MIT",
+    )
+    assert sample.sampled_episodes == 2 and sample.sampled_frames == 30
+    lines_ep0 = sample.files["data/episode_000000.jsonl"].read_text().splitlines()
+    assert len(lines_ep0) == 15
+    patched_info = json.loads(sample.files["meta/info.json"].read_text())
+    assert patched_info["total_episodes"] == 2 and patched_info["total_frames"] == 30
+
