@@ -16,8 +16,8 @@ from typing import Optional
 import typer
 from rich.table import Table
 
-from .. import agent, bench, checks, compare, config, hfrepo, protocol, wallet
-from .._common import api, console, emit_json, group, hash_progress, local_time, pick_challenge, report, tao
+from .. import agent, bench, checks, compare, config, hfrepo, protocol, uploads, wallet
+from .._common import api, console, emit_json, err, group, hash_progress, local_time, pick_challenge, report, tao
 from ..http import Api, ApiError
 
 app = group("Your entries, in order: hash, push, check, eval, submit, then list and show.")
@@ -104,24 +104,14 @@ def submission_check(
 
 # ------------------------------------------------------------------ local evaluation
 
-def docker_command(image: str, model: Path, benches: dict[str, Path], out: Path, cfg: Path, gpus: str,
-                   stage: Optional[str] = None) -> list[str]:
-    """Same sandbox as the validator. With a split stage, only that stage's mounts are given."""
+def docker_command(image: str, model: Path, benches: dict[str, Path], out: Path, cfg: Path, gpus: str) -> list[str]:
+    """Same sandbox as the validator."""
     cmd = ["docker", "run", "--rm", "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
            "--read-only", "--tmpfs", "/tmp:rw,exec,size=16g", "--shm-size", "8g", "-e", "HOME=/tmp"]
-    run = out.parent.resolve()
-    bench_mounts = [f"{path.resolve()}:/benchmark/{bench_id}:ro" for bench_id, path in benches.items()]
-    mounts = {
-        None: [f"{model.resolve()}:/model:ro", f"{out.resolve()}:/out", f"{cfg.resolve()}:/config:ro", *bench_mounts],
-        "prepare": [f"{cfg.resolve()}:/config:ro", *bench_mounts, f"{run / 'inputs'}:/inputs"],
-        "predict": [f"{model.resolve()}:/model:ro", f"{run / 'inputs'}:/inputs:ro", f"{run / 'predictions'}:/predictions"],
-        "score": [f"{cfg.resolve()}:/config:ro", *bench_mounts, f"{run / 'predictions'}:/predictions:ro",
-                  f"{out.resolve()}:/out"],
-    }[stage]
+    mounts = [f"{model.resolve()}:/model:ro", f"{out.resolve()}:/out", f"{cfg.resolve()}:/config:ro",
+              *(f"{path.resolve()}:/benchmark/{bench_id}:ro" for bench_id, path in benches.items())]
     for m in mounts:
         cmd += ["-v", m]
-    if stage:
-        cmd += ["-e", f"UNIDROID_STAGE={stage}"]
     if gpus:
         cmd += ["--gpus", gpus]
     return cmd + [image]
@@ -130,7 +120,9 @@ def docker_command(image: str, model: Path, benches: dict[str, Path], out: Path,
 @app.command("eval")
 def submission_eval(
     challenge: Optional[str] = typer.Option(None, "--challenge"),
-    path: Optional[Path] = typer.Option(None, "--path", help="Local model folder."),
+    model_dir: Optional[Path] = typer.Option(
+        None, "--model-dir", help="Local model folder, mounted at /model (not the submission folder)."),
+    path: Optional[Path] = typer.Option(None, "--path", hidden=True, help="Old name of --model-dir."),
     hf_repo: Optional[str] = typer.Option(None, "--hf-repo"),
     revision: str = typer.Option("main", "--revision"),
     hf_token: Optional[str] = typer.Option(None, "--hf-token", envvar="HF_TOKEN"),
@@ -153,8 +145,11 @@ def submission_eval(
         raise ApiError(400, "pass --image; the challenge stores an eval repo, not a container image")
     benches = {b["id"]: bench.download(client, b["id"],
                                                  config.bench_cache_dir()) for b in public}
-    if path:
-        model = path
+    if path and not model_dir:
+        err.print("[yellow]--path is now --model-dir for `submission eval`; the old name will be removed.[/yellow]")
+        model_dir = path
+    if model_dir:
+        model = model_dir
     elif hf_repo:
         from huggingface_hub import snapshot_download
 
@@ -163,25 +158,20 @@ def submission_eval(
         model = config.home() / "models" / hf_repo.replace("/", "__") / snap.commit_sha
         snapshot_download(hf_repo, revision=snap.commit_sha, token=token or False, local_dir=model)
     else:
-        raise ApiError(400, "pass --path or --hf-repo")
+        raise ApiError(400, "pass --model-dir or --hf-repo")
     out = out_dir or Path(f"udcli-eval-{ch['id']}-{int(time.time())}")
     cfg = out / "config"
     (out / "out").mkdir(parents=True, exist_ok=True)
     cfg.mkdir(parents=True, exist_ok=True)
     # Bytes, not text: the config sha256 must match the platform's on Windows too.
     (cfg / "eval.yaml").write_bytes(public_eval.encode("utf-8"))
-    cmds = [docker_command(image, model, benches, out / "out", cfg, gpus, None)]
-    for cmd in cmds:
-        typer.echo(subprocess.list2cmdline(cmd) if os.name == "nt" else shlex.join(cmd))
+    cmd = docker_command(image, model, benches, out / "out", cfg, gpus)
+    typer.echo(subprocess.list2cmdline(cmd) if os.name == "nt" else shlex.join(cmd))
     if dry_run:
         return
     if not shutil.which("docker"):
         raise ApiError(400, "docker is not installed or not on PATH")
-    code = 0
-    for cmd in cmds:
-        code = subprocess.call(cmd)
-        if code != 0:
-            break
+    code = subprocess.call(cmd)
     results_path = out / "out" / "results.json"
     if code != 0 or not results_path.is_file():
         raise ApiError(1, f"evaluator failed (exit code {code}); see the output above")
@@ -222,7 +212,9 @@ def submission_submit(
     hf_repo: str = typer.Option(..., "--hf-repo", help="owner/name on Hugging Face for weights/."),
     path: Path = typer.Option(Path("."), "--path", help="brain-comm submission folder (agent.yaml, brain/, train/, weights/). "
                                                        "weights/ goes to --hf-repo; the rest is uploaded to Unidroid as a hashed ZIP."),
-    revision: str = typer.Option("main", "--revision", help="Branch, tag or commit; pinned to a commit SHA."),
+    revision: str = typer.Option("main", "--revision",
+                                 help="Branch, tag or commit; pinned to a commit SHA. Anything other than main "
+                                      "needs --skip-upload: a normal submit always pushes to main."),
     challenge: Optional[str] = typer.Option(None, "--challenge"),
     skip_upload: bool = typer.Option(False, "--skip-upload",
                                      help="weights/ is already at --revision; do not push it."),
@@ -239,6 +231,9 @@ def submission_submit(
 
     Pushing uses `hf auth login` / HF_TOKEN locally (never sent). Validators use the token from `udcli auth hf set`.
     """
+    if revision != "main" and not skip_upload:
+        raise ApiError(400, f"--revision {revision} is only used with --skip-upload; without it, weights/ is "
+                            "pushed to main and that commit is submitted")
     signer = wallet.hotkey_signer(wallet_name, wallet_hotkey, wallet_path)
     console.print(f"Signing with [bold]--wallet {wallet_name} --hotkey {wallet_hotkey}[/bold] ({signer.ss58})")
     client = api()
@@ -275,25 +270,26 @@ def _refresh_hashes(path: Path, write: bool) -> agent.Report:
     return report_
 
 
-def _upload_parts(info: dict, archive: Path) -> list[dict]:
-    from ..http import raw_client
+def _upload_parts(info: dict, archive: Path, state_file: Path) -> list[dict]:
+    """Upload the parts, retrying each one. Finished parts are saved in ``state_file``, so a resume skips them."""
+    state = json.loads(state_file.read_text(encoding="utf-8")) if state_file.is_file() else {}
+    stored = {int(n): etag for n, etag in (state.get("parts") or {}).items()}
 
-    part_size = info["part_size"]
-    parts = []
-    with archive.open("rb") as fh, raw_client() as client:
-        for part in info["parts"]:
-            fh.seek((part["part_number"] - 1) * part_size)
-            resp = client.put(part["url"], content=fh.read(part_size))
-            if resp.status_code >= 400:
-                raise ApiError(resp.status_code, f"upload of part {part['part_number']} failed; "
-                                                 f"resume with `udcli submission resume {info['upload_id']}`")
-            parts.append({"part_number": part["part_number"], "etag": resp.headers.get("ETag", "").strip('"')})
-            console.print(f"  uploaded part {len(parts)}/{len(info['parts'])}")
-    return parts
+    def save(part: dict) -> None:
+        state.setdefault("parts", {})[str(part["part_number"])] = part["etag"]
+        state_file.write_text(json.dumps(state), encoding="utf-8")
+
+    try:
+        return uploads.upload_parts(
+            archive, info["part_size"], {p["part_number"]: p["url"] for p in info["parts"]},
+            stored={n: e for n, e in stored.items() if n in {p["part_number"] for p in info["parts"]}},
+            on_part=save, progress=lambda done, total: console.print(f"  uploaded part {done}/{total}"))
+    except uploads.PartUploadError as exc:
+        raise ApiError(0, f"{exc}; resume with `udcli submission resume {info['upload_id']}`") from None
 
 
 def _finish_upload(client: Api, info: dict, archive: Path, state_file: Path) -> dict:
-    parts = _upload_parts(info, archive)
+    parts = _upload_parts(info, archive, state_file)
     result = client.post(f"/v1/submissions/bundles/{info['upload_id']}/complete", json={"parts": parts})
     state_file.unlink(missing_ok=True)
     archive.unlink(missing_ok=True)
@@ -303,11 +299,21 @@ def _finish_upload(client: Api, info: dict, archive: Path, state_file: Path) -> 
     return result
 
 
+def _announce_deletes(paths: list[str]) -> None:
+    console.print(f"[yellow]Removing {len(paths)} file(s) from main that agent.yaml does not declare:[/yellow]")
+    for p in paths[:20]:
+        console.print(f"  {p}", markup=False)
+    if len(paths) > 20:
+        console.print(f"  ... and {len(paths) - 20} more")
+
+
 def _submit_bundle(client: Api, ch: dict, path: Path, hf_repo: str, revision: str, *, skip_upload: bool,
                    write_hashes: bool, private: bool, signer: wallet.Signer, yes: bool) -> None:
     report_ = _refresh_hashes(path, write_hashes)
     declared = agent.declared_weights(report_.config)
     token = hfrepo.local_token()
+    # Terms and fee come first: nothing is pushed to Hugging Face until the miner has agreed.
+    _terms_and_fee(client, ch, yes)
 
     if skip_upload:
         snap = hfrepo.resolve(hf_repo, revision, token)
@@ -327,7 +333,7 @@ def _submit_bundle(client: Api, ch: dict, path: Path, hf_repo: str, revision: st
             console.print(f"Pushing {len(report_.local)} weights files ({size:.2f} GB) to {hf_repo} "
                           f"({'private' if private else 'public'})...")
             files = {p: path / agent.WEIGHTS_DIR / p for p in report_.local}
-            sha = hfrepo.push_weights(hf_repo, files, token, private=private)
+            sha = hfrepo.push_weights(hf_repo, files, token, private=private, on_delete=_announce_deletes)
         snap = hfrepo.resolve(hf_repo, sha, token)
     console.print(f"Pinned {hf_repo} -> commit [bold]{snap.commit_sha}[/bold] "
                   f"({len(snap.files)} files, {snap.total_bytes / 1e9:.2f} GB)")
@@ -338,7 +344,6 @@ def _submit_bundle(client: Api, ch: dict, path: Path, hf_repo: str, revision: st
     archive = _uploads_dir() / f"bundle-{int(time.time())}-{secrets.token_hex(4)}.zip"
     bundle_sha, bundle_size = agent.write_bundle(report_.bundle, archive)
     console.print(f"Bundle: {len(report_.bundle)} files, {bundle_size / 1e6:.2f} MB, sha256 {bundle_sha}")
-    _terms_and_fee(client, ch, yes)
 
     payload = protocol.bundle_submission_payload(
         challenge_id=ch["id"], hotkey=signer.ss58, hf_repo=hf_repo, commit_sha=snap.commit_sha,

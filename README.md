@@ -9,7 +9,12 @@ pip install "unidroid-cli[wallet]"  # needed for submission submit / account col
 ```
 
 Env: `UNIDROID_API_URL` (`https://api.unidroid.ai`), `UNIDROID_API_KEY`, `UNIDROID_HOME` (`~/.unidroid`),
-`UNIDROID_CACHE_DIR` (`~/.unidroid/bench-cache`), `HF_TOKEN`.
+`UNIDROID_CACHE_DIR` (`~/.unidroid/bench-cache`), `HF_TOKEN`. Without `UNIDROID_API_URL` or `--api-url`,
+`udcli` talks to `https://api.unidroid.ai`. `~/.unidroid/credentials.json` is written atomically and limited to
+your user.
+
+Commands that cannot be undone (`account coldkey remove`, `auth keys delete`, `dataset discard`,
+`dataset archive`) ask first; pass `--yes` / `-y` to skip the question in scripts.
 
 ## Commands
 
@@ -47,6 +52,7 @@ udcli challenge show pi05-libero-s1
 udcli submission hash --path ./my-submission
 udcli submission check --path ./my-submission --challenge pi05-libero-s1
 udcli submission eval --challenge pi05-libero-s1 --hf-repo you/pi05-libero   # docker + GPU, same sandbox as validators
+udcli submission eval --challenge pi05-libero-s1 --model-dir ./model          # a local model folder, mounted at /model
 udcli submission submit --path ./my-submission --hf-repo you/pi05-libero --challenge pi05-libero-s1 \
              --wallet miner --hotkey default
 udcli submission list
@@ -78,7 +84,10 @@ udcli submission resume <upload-id>                     # finish an interrupted 
 `submission submit` pushes `weights/` with your local Hugging Face login (`HF_TOKEN` or `hf auth login`;
 it never leaves your machine), creating a private repo when missing and skipping the push when `main`
 already holds the same files. It then pins the commit, compares it with `agent.yaml`, builds the ZIP and
-uploads it. `--skip-upload --revision <sha>` uses weights you pushed yourself, `--write-hashes` rewrites stale
+uploads it. The publication terms and the fee are shown first: nothing is pushed to Hugging Face until you accept,
+and any files on `main` that `agent.yaml` does not declare are listed before they are removed. Interrupted
+uploads resume without re-sending finished parts. `--skip-upload --revision <sha>` uses weights you pushed
+yourself (`--revision` is only valid with `--skip-upload`), `--write-hashes` rewrites stale
 hashes without asking. Validators download with the read token saved by `udcli auth hf set`; it must belong
 to the repo owner and must not be able to write. The fee is charged when the upload completes. `.DS_Store`,
 `Thumbs.db`, swap and backup files, `.cache/`, `.git/` and `__pycache__/` are never hashed or uploaded; any
@@ -87,8 +96,8 @@ other dot file under `weights/` is refused.
 ## Validators
 
 ```bash
-udcli validator pending [--challenge pi05-franka-s1]
-udcli validator fetch 42 --out ./submission-42          # every hash checked against what the miner signed
+udcli validator pending [--challenge pi05-franka-s1] [--phase public|private]   # API key only, no tokens
+udcli validator fetch 42 --out ./submission-42 --wallet validator --hotkey default   # signed by your linked hotkey; every hash checked
 ```
 
 ## BenchHub
@@ -151,7 +160,9 @@ udcli dataset archive franka-pick-place-v1     # off sale; buyers keep access
 When `--hf-repo` is given, `udcli` extracts `N` episodes (`--sample-episodes N`, plus optional `--sample-frames`
 to slice each episode), rewrites LeRobot `meta/` counts so the sample loads directly, generates a Dataset Card
 `README.md`, and pushes the free sample to Hugging Face using your local token (`--hf-token`, `HF_TOKEN`, or
-`hf auth login`; never sent to Unidroid). Pass `--auto-media` to extract a thumbnail and short preview clip
+`hf auth login`; never sent to Unidroid). The sample is public, so the files are listed and you confirm before
+they are pushed (`--yes` or `--confirm-rights` skips it), and a paid dataset whose sample would hold every episode
+is refused. Pass `--auto-media` to extract a thumbnail and short preview clip
 from the dataset folder automatically. The full folder is packaged deterministically as a store-only ZIP, uploaded
 to R2 in parallel parts (`--jobs`), and resumes without re-zipping when you run the same command again.
 
@@ -164,3 +175,5 @@ pytest
 
 `tests/protocol_vectors.json` is copied from `unidroid-backend`. `tests/test_backend_e2e.py` runs
 against the real backend when it's installed alongside, and is skipped otherwise.
+
+Fetch several submissions in one run so the wallet is unlocked once: `udcli validator fetch 42 43 --out ./subs` or `udcli validator fetch --all-pending --challenge pi05-franka-s1 --out ./subs` (each lands in `submission-<id>/`). Submissions this hotkey already evaluated are skipped (HTTP 409).

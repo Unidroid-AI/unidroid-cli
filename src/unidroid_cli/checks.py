@@ -10,7 +10,6 @@ The defaults reject pickle files. Callers can pass extra rules::
 from __future__ import annotations
 
 from fnmatch import fnmatch
-from pathlib import Path
 
 PICKLE_FILES = ["*.pkl", "*.pickle", "*.joblib", "*.dill"]
 # Refused by the backend unless the challenge's brain has submission_code.
@@ -41,8 +40,3 @@ def check(files: list[tuple[str, int]], rules: dict | None) -> list[str]:
     if limit and total > limit:
         problems.append(f"total size {total / 1e9:.2f} GB exceeds the limit of {limit / 1e9:.2f} GB")
     return problems
-
-
-def local_files(root: Path) -> list[tuple[str, int]]:
-    return [(p.relative_to(root).as_posix(), p.stat().st_size) for p in sorted(root.rglob("*"))
-            if p.is_file() and ".git" not in p.relative_to(root).parts and ".cache" not in p.relative_to(root).parts]

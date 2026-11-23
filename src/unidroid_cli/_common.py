@@ -29,6 +29,15 @@ def api(require_key: bool = True) -> Api:
     return Api(STATE["api_url"], STATE["api_key"], require_key=require_key)
 
 
+YES = typer.Option(False, "--yes", "-y", help="Do not ask to confirm.")
+
+
+def confirm(question: str, yes: bool) -> None:
+    """Ask before something that cannot be undone; exits when the answer is no."""
+    if not yes:
+        typer.confirm(question, abort=True)
+
+
 def tao(rao: int) -> str:
     return f"{rao / TAO:.4f} TAO"
 

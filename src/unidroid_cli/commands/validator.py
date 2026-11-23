@@ -10,8 +10,8 @@ from typing import Optional
 import typer
 from rich.table import Table
 
-from .. import agent, hfrepo, protocol
-from .._common import api, console, emit_json, group, hash_progress, local_time, report
+from .. import agent, hfrepo, protocol, wallet
+from .._common import api, console, emit_json, err, group, hash_progress, local_time, report
 from ..http import ApiError
 
 app = group("Validator accounts: pending submissions and fetching one with every hash checked.")
@@ -19,13 +19,23 @@ app = group("Validator accounts: pending submissions and fetching one with every
 
 @app.command("pending")
 def validator_pending(challenge: Optional[str] = typer.Option(None, "--challenge"),
+                      phase: Optional[str] = typer.Option(None, "--phase", help="public or private"),
                       as_json: bool = typer.Option(False, "--json")) -> None:
-    """Submissions your linked hotkeys have not scored yet in each live challenge's current phase."""
-    data = api().get("/v1/validator/submissions", params={"challenge_id": challenge} if challenge else None)
+    """Submissions your linked hotkeys have not scored yet in each live challenge's current phase.
+
+    Uses your API key only (read-only, no tokens or links). Lists active challenges only.
+    """
+    if phase not in (None, "public", "private"):
+        raise ApiError(400, "--phase must be public or private")
+    params = {k: v for k, v in (("challenge_id", challenge), ("phase", phase)) if v}
+    data = api().get("/v1/validator/submissions", params=params or None)
     if as_json:
         return emit_json(data)
     if not data["hotkeys"]:
-        console.print("No linked validator hotkey: you can fetch bundles but not miners' read tokens.")
+        console.print("No linked validator hotkey: udcli validator fetch needs one (it signs the request).")
+    for c in data.get("challenges", []):
+        state = f"{c['current_phase']} phase until {local_time(c['phase_ends'])}" if c["current_phase"] else "no evaluation phase open"
+        console.print(f"{c['challenge_id']}: {state}; {c['pending_count']} pending")
     table = Table("#", "challenge", "phase", "hotkey", "weights", "bundle", "deadline")
     for s in data["items"]:
         table.add_row(str(s["submission_id"]), s["challenge_id"], s["phase"], s["hotkey"][:10],
@@ -72,25 +82,24 @@ def _unpack(archive: Path, dest: Path, expected: list) -> list[str]:
     return problems
 
 
-@app.command("fetch")
-def validator_fetch(
-    submission_id: int,
-    out: Path = typer.Option(..., "--out", help="Empty folder to assemble the submission in (the brain's /submission)."),
-    token: bool = typer.Option(True, "--token/--no-token", help="Ask for the miner's read token (audited)."),
-    skip_weights: bool = typer.Option(False, "--skip-weights", help="Fetch and check the ZIP only."),
-) -> None:
-    """Download one submission, check the ZIP, agent.yaml and every weights file against the signed hashes."""
-    client = api()
+_HINTS = {
+    401: "the hotkey signature was refused: check the hotkey and that this machine's clock is correct",
+    403: "this hotkey must be linked to an activated validator account and be a validator candidate",
+    404: "the submission is not in an active challenge's current evaluation phase",
+}
+
+
+def _fetch_one(client, signer, submission_id: int, out: Path, skip_weights: bool) -> list[str]:
+    """Fetch one submission into ``out``. Returns what differs from the hashes the miner signed."""
     if out.exists() and any(out.iterdir()):
         raise ApiError(400, f"{out} is not empty")
-    out.mkdir(parents=True, exist_ok=True)
     try:
-        grant = client.post(f"/v1/validator/submissions/{submission_id}/access", json={"bundle": True, "token": token})
+        grant = client.signed_request(signer, "POST", f"/v1/validator/submissions/{submission_id}/fetch",
+                                      {"bundle": True, "token": True})
     except ApiError as exc:
-        if not token or exc.status != 403:
-            raise
-        console.print("No linked validator hotkey; fetching without the miner's read token.")
-        grant = client.post(f"/v1/validator/submissions/{submission_id}/access", json={"bundle": True, "token": False})
+        hint = _HINTS.get(exc.status)
+        raise ApiError(exc.status, f"{exc.detail} ({hint})" if hint else exc.detail) from None
+    out.mkdir(parents=True, exist_ok=True)
     problems: list[str] = []
     if grant["mode"] == "bundle":
         b = grant["bundle"]
@@ -98,7 +107,7 @@ def validator_fetch(
         try:
             sha = _download_zip(b["url"], archive)
             if sha != b["sha256"] or sha != grant["payload"].get("bundle_sha256"):
-                report([f"ZIP sha256 {sha} differs from the signed {b['sha256']}"])
+                return [f"ZIP sha256 {sha} differs from the signed {b['sha256']}"]
             problems += _unpack(archive, out, b["files"])
         finally:
             archive.unlink(missing_ok=True)
@@ -119,6 +128,67 @@ def validator_fetch(
         hfrepo.download(grant["hf_repo"], grant["commit_sha"], grant["hf_token"], weights_dir)
         if grant["mode"] == "bundle":
             problems += agent.weights_diff(declared, agent.hash_weights(out, hash_progress))
-    report(problems)
-    console.print(f"[green]Ready[/green]: {out} matches what the miner signed. Run `brain-comm check {out}` in the "
-                  "brain image next.")
+    return problems
+
+
+@app.command("fetch")
+def validator_fetch(
+    submission_ids: Optional[list[int]] = typer.Argument(None, help="One or more submission ids."),
+    out: Path = typer.Option(..., "--out", help="Empty folder for one submission (the brain's /submission). "
+                             "With several ids or --all-pending: a parent folder that gets submission-<id>/ inside."),
+    all_pending: bool = typer.Option(False, "--all-pending", help="Fetch every pending submission of --challenge."),
+    challenge: Optional[str] = typer.Option(None, "--challenge", help="Challenge for --all-pending."),
+    phase: Optional[str] = typer.Option(None, "--phase", help="public or private, for --all-pending."),
+    wallet_name: str = typer.Option("validator", "--wallet", help="Bittensor wallet name."),
+    wallet_hotkey: str = typer.Option("default", "--hotkey", help="Linked validator hotkey in that wallet."),
+    wallet_path: Optional[str] = typer.Option(None, "--wallet-path"),
+    skip_weights: bool = typer.Option(False, "--skip-weights", help="Fetch and check the ZIP only."),
+) -> None:
+    """Download submissions, check the ZIP, agent.yaml and every weights file against the signed hashes.
+
+    Each request is signed by your linked validator hotkey; no API key is used. The wallet is unlocked once
+    per run, so fetch several submissions in one run. Only submissions of an active challenge in its current
+    evaluation phase can be fetched, and not ones this hotkey has already evaluated. Every fetch is audited.
+    """
+    ids = list(submission_ids or [])
+    if all_pending:
+        if not challenge:
+            raise ApiError(400, "--all-pending needs --challenge")
+        if ids:
+            raise ApiError(400, "pass submission ids or --all-pending, not both")
+        params = {"challenge_id": challenge, **({"phase": phase} if phase else {})}
+        ids = [s["submission_id"] for s in api().get("/v1/validator/submissions", params=params)["items"]]
+        if not ids:
+            console.print("Nothing pending.")
+            return
+    if not ids:
+        raise ApiError(400, "pass at least one submission id, or --all-pending --challenge X")
+    signer = wallet.hotkey_signer(wallet_name, wallet_hotkey, wallet_path)
+    client = api(require_key=False)
+    if len(ids) == 1 and not all_pending:
+        report(_fetch_one(client, signer, ids[0], out, skip_weights))
+        console.print(f"[green]Ready[/green]: {out} matches what the miner signed. Run `brain-comm check {out}` in "
+                      "the brain image next.")
+        return
+    ready: list[int] = []
+    skipped: list[str] = []
+    failed: list[str] = []
+    for sid in dict.fromkeys(ids):
+        target = out / f"submission-{sid}"
+        console.print(f"[bold]#{sid}[/bold]")
+        try:
+            problems = _fetch_one(client, signer, sid, target, skip_weights)
+        except ApiError as exc:
+            (skipped if exc.status == 409 else failed).append(f"#{sid}: {exc.detail}")
+            continue
+        if problems:
+            failed.append(f"#{sid}: " + "; ".join(problems))
+        else:
+            ready.append(sid)
+    console.print(f"[green]Ready[/green]: {len(ready)} in {out}" + (f" ({', '.join(f'#{i}' for i in ready)})" if ready else ""))
+    for line in skipped:
+        console.print(f"[yellow]skipped[/yellow] {line}")
+    for line in failed:
+        err.print(f"[red]x[/red] {line}")
+    if failed:
+        raise typer.Exit(1)

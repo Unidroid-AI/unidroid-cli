@@ -45,7 +45,7 @@ def test_api_key_after_command(isolated):
 def test_api_key_overrides_saved_login_then_next_command_uses_saved(isolated):
     config.save_credentials({"api_key": "unidroid_saved", "api_url": "http://saved.test"})
     runner = CliRunner()
-    switched = runner.invoke(cli.app, ["account", "coldkey", "remove", "5Abc", "--api-key", "unidroid_other"])
+    switched = runner.invoke(cli.app, ["account", "coldkey", "remove", "5Abc", "--yes", "--api-key", "unidroid_other"])
     assert switched.exit_code == 0, switched.output
     assert isolated["key"] == "unidroid_other"
     assert isolated["method"] == "DELETE"
@@ -69,7 +69,7 @@ def test_explicit_api_key_wins_over_env(isolated, monkeypatch: pytest.MonkeyPatc
 def test_missing_api_key_value():
     result = CliRunner().invoke(cli.app, ["auth", "whoami", "--api-key"])
     assert result.exit_code != 0
-    assert "requires a value" in result.output
+    assert "requires a value" in result.output + str(result.exception)
 
 
 def test_short_help_flag():

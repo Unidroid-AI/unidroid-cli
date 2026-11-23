@@ -137,7 +137,7 @@ def test_dataset_lifecycle_through_the_cli(backend, tmp_path: Path, monkeypatch:
     login_as(client, admin["token"])
     assert "2.0000 TAO" in run("dataset", "set-price", "robot-demo", "2").output
     login_as(client, root["token"])
-    assert "archived" in run("dataset", "archive", "robot-demo").output
+    assert "archived" in run("dataset", "archive", "robot-demo", "--yes").output
     login_as(client, buyer["token"])
     assert "robot-demo" not in run("dataset", "list").output
     run("dataset", "download", "robot-demo", "--out", str(out_dir), "--force")
@@ -153,14 +153,16 @@ def test_upload_resumes_after_an_interruption(backend, tmp_path: Path, monkeypat
     root = signup(client, ADMIN)
     login_as(client, root["token"])
     folder = make_folder(tmp_path / "big-demo")  # about 3 MB: three 1 MiB parts
-    real = dataset._put_part
+    from unidroid_cli import uploads
 
-    def flaky(api, http, dataset_id, path, number, part_size, url, attempts):
+    real = uploads._put_part
+
+    def flaky(client, path, number, part_size, url, attempts, refresh):
         if number == 3:
-            raise dataset.DatasetError("connection dropped")
-        return real(api, http, dataset_id, path, number, part_size, url, attempts)
+            raise uploads.PartUploadError(number, "connection dropped")
+        return real(client, path, number, part_size, url, attempts, refresh)
 
-    monkeypatch.setattr(dataset, "_put_part", flaky)
+    monkeypatch.setattr(uploads, "_put_part", flaky)
     args = ("dataset", "upload", str(folder), "--license", "MIT", "--price", "0", "--jobs", "1", "--confirm-rights")
     out = run(*args, ok=False)
     assert out.exit_code == 1 and "connection dropped" in failure(out)
@@ -168,7 +170,7 @@ def test_upload_resumes_after_an_interruption(backend, tmp_path: Path, monkeypat
         "Authorization": f"Bearer {api_key(client, root['token'])}"}).json()
     assert state["dataset"]["status"] == "uploading" and len(state["uploaded_parts"]) == 2
 
-    monkeypatch.setattr(dataset, "_put_part", real)
+    monkeypatch.setattr(uploads, "_put_part", real)
     out = run(*args)
     assert "Resuming: 2/3 parts already stored" in out.output and "big-demo: approved" in out.output
     assert client.get("/v1/datasets/big-demo").json()["price_rao"] == 0

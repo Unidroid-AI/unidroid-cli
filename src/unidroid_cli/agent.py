@@ -53,10 +53,6 @@ class LocalWeight:
     blob_id: str  # git blob SHA-1, what Hugging Face lists for files without LFS
 
 
-def is_submission(root: Path) -> bool:
-    return (root / AGENT_YAML).is_file() and (root / WEIGHTS_DIR).is_dir()
-
-
 # ---------------------------------------------------------------- paths
 
 def path_problem(path: str) -> str | None:

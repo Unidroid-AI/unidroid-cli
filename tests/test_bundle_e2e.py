@@ -54,7 +54,7 @@ def test_submit_bundle_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.M
 
     pushes = []
 
-    def fake_push(repo, files, token, *, private=True, message=""):
+    def fake_push(repo, files, token, *, private=True, message="", on_delete=None):
         pushes.append(repo)
         content = {".gitattributes": b"* filter=lfs\n", **{p: Path(f).read_bytes() for p, f in files.items()}}
         return hub.add_commit(repo, content, private_for={"alice"} if private else None)
@@ -100,6 +100,7 @@ def test_submit_bundle_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.M
                 (Path(dest) / path).write_bytes(data)
 
     monkeypatch.setattr(hfrepo, "download", fake_download)
+    monkeypatch.setattr(wallet, "hotkey_signer", lambda name, hk, path=None: vkey)
     sid = max(s["id"] for s in json.loads(run("submission", "list", "--json", "--api-key", miner_key).output))
     assert str(sid) in run("validator", "pending", "--challenge", "pi05-bundle").output
     out = run("validator", "fetch", str(sid), "--out", str(tmp_path / "fetched")).output
@@ -114,3 +115,27 @@ def test_submit_bundle_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.M
     hub.repos["alice/pi05-weights"][sha][first] = b"tampered"
     bad = run("validator", "fetch", str(sid), "--out", str(tmp_path / "again"), ok=False)
     assert first in bad.output
+
+    # pending lists by phase for the active challenge; the private phase is not open yet.
+    listed = run("validator", "pending", "--challenge", "pi05-bundle", "--phase", "public").output
+    assert "public phase until" in listed and str(sid) in listed
+    private = json.loads(run("validator", "pending", "--challenge", "pi05-bundle", "--phase", "private", "--json").output)
+    assert private["items"] == [] and private["challenges"][0]["current_phase"] == "public"
+    assert run("validator", "pending", "--challenge", "pi05-bundle", "--phase", "x", ok=False).exit_code != 0
+
+    # Several ids in one run unlock the wallet once; one failing id does not stop the others.
+    loads = []
+
+    def counting_signer(name, hk, path=None):
+        loads.append(1)
+        return vkey
+
+    monkeypatch.setattr(wallet, "hotkey_signer", counting_signer)
+    multi = run("validator", "fetch", str(sid), "999999", "--out", str(tmp_path / "multi"), "--skip-weights", ok=False)
+    assert len(loads) == 1 and (tmp_path / "multi" / f"submission-{sid}" / "brain" / "policy.py").is_file()
+    assert "Ready" in multi.output and "#999999" in multi.output
+
+    # A hotkey that is not linked to a validator account is refused.
+    monkeypatch.setattr(wallet, "hotkey_signer", lambda name, hk, path=None: make_signer())
+    refused = run("validator", "fetch", str(sid), "--out", str(tmp_path / "unlinked"), ok=False)
+    assert "not linked" in str(refused.exception)

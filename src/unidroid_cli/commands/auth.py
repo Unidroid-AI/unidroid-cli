@@ -8,7 +8,7 @@ import typer
 from rich.table import Table
 
 from .. import config
-from .._common import STATE, api, console, group, local_time
+from .._common import STATE, YES, api, confirm, console, group, local_time
 from ..http import Api, ApiError
 
 app = group("Log in and out, see who you are, manage API keys and your Hugging Face read token.")
@@ -120,8 +120,9 @@ def keys_revoke(key_id: int) -> None:
 
 
 @keys_app.command("delete")
-def keys_delete(key_id: int) -> None:
+def keys_delete(key_id: int, yes: bool = YES) -> None:
     """Revoke a key if it is still active, then remove it."""
+    confirm(f"Delete API key {key_id}? Anything using it stops working.", yes)
     api().delete(f"/v1/account/api-keys/{key_id}")
     console.print(f"Deleted API key {key_id}.")
 
