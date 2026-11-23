@@ -92,13 +92,15 @@ def _count_bar(label: str) -> Iterator[Callable[[int, int], None]]:
 def dataset_list(q: Optional[str] = typer.Option(None, "--search", "-s", help="text in the id, name or description"),
                  robot_type: Optional[str] = typer.Option(None, help="robot type"),
                  modality: Optional[str] = None,
+                 origin: Optional[str] = typer.Option(None, help="real|synthetic|hybrid"),
                  free: Optional[bool] = typer.Option(None, "--free/--paid", help="only free or only paid"),
                  sort: str = typer.Option("new", help="new|popular|price_asc|price_desc|name"),
                  limit: int = typer.Option(24, min=1, max=100), offset: int = typer.Option(0, min=0),
                  as_json: bool = typer.Option(False, "--json")) -> None:
     """List datasets on sale. No login needed."""
-    params = {k: v for k, v in {"q": q, "robot_type": robot_type, "modality": modality, "free": free,
-                                "sort": sort, "limit": limit, "offset": offset}.items() if v is not None}
+    params = {k: v for k, v in {"q": q, "robot_type": robot_type, "modality": modality, "origin": origin,
+                                "free": free, "sort": sort, "limit": limit, "offset": offset}.items()
+              if v is not None}
     page = api(require_key=False).get("/v1/datasets", params=params)
     if as_json:
         return emit_json(page)
@@ -127,7 +129,8 @@ def dataset_info(dataset_id: str, as_json: bool = typer.Option(False, "--json"))
                   markup=False)
     robot = " ".join(x for x in (d["robot"], d["robot_type"]) if x)
     if robot or d["modality"]:
-        console.print(f"  robot: {robot or '-'}   modality: {d['modality'] or '-'}", markup=False)
+        console.print(f"  robot: {robot or '-'}   modality: {d['modality'] or '-'}   origin: {d.get('origin', '-')}",
+                      markup=False)
     for key, value in (d.get("info") or {}).items():
         console.print(f"  {key}: {value}", markup=False)
     if d.get("preview_url"):
@@ -166,7 +169,7 @@ def dataset_buy(dataset_id: str, yes: bool = typer.Option(False, "--yes", "-y", 
     if access["purchased"]:
         return console.print(f"You already own [bold]{dataset_id}[/bold]: udcli dataset download {dataset_id}")
     if not access["can_purchase"]:
-        raise DatasetError(f"cannot buy {dataset_id}: {access['reason']}")
+        raise DatasetError(f"cannot buy {dataset_id}: {access.get('purchase_block') or access['reason']}")
     price = d["price_rao"]
     balance = client.get("/v1/account/balance")["balance_rao"]
     console.print(f"{escape(d['name'])} ({dataset_id}): [bold]{price_label(price)}[/bold]   your balance: {tao(balance)}")
@@ -234,6 +237,7 @@ def dataset_upload(
     robot: str = typer.Option("", "--robot"),
     robot_type: str = typer.Option("", "--robot-type"),
     modality: str = typer.Option("", "--modality"),
+    origin: str = typer.Option("real", "--origin", help="how the data was produced: real|synthetic|hybrid"),
     preview_url: Optional[str] = typer.Option(
         None, "--preview-url", help="existing Hugging Face dataset page (set automatically when --hf-repo is used)"),
     hf_repo: Optional[str] = typer.Option(
@@ -376,6 +380,7 @@ def dataset_upload(
             "robot": robot,
             "robot_type": inferred_robot_type,
             "modality": modality,
+            "origin": origin,
             "preview_url": preview_url,
             "info": merged_info,
             "price_rao": price_rao,
@@ -493,11 +498,12 @@ def dataset_set_price(dataset_id: str, price: str = typer.Argument(..., help="pr
 def dataset_edit(dataset_id: str, name: Optional[str] = None, description: Optional[str] = None,
                  license: Optional[str] = typer.Option(None, "--license"), robot: Optional[str] = None,
                  robot_type: Optional[str] = None, modality: Optional[str] = None,
+                 origin: Optional[str] = typer.Option(None, help="real|synthetic|hybrid"),
                  preview_url: Optional[str] = typer.Option(None, "--preview-url", help="'' removes the link"),
                  info: list[str] = typer.Option([], "--info", help="key=value; replaces the facts")) -> None:
     """Edit catalog text (a super admin any dataset; an admin their own until it is approved)."""
     fields = {"name": name, "description": description, "license": license, "robot": robot,
-              "robot_type": robot_type, "modality": modality, "preview_url": preview_url}
+              "robot_type": robot_type, "modality": modality, "origin": origin, "preview_url": preview_url}
     body = {k: v for k, v in fields.items() if v is not None}
     if info:
         body["info"] = _info_items(info)
