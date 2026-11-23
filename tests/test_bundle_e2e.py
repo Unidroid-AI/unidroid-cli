@@ -116,6 +116,25 @@ def test_submit_bundle_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.M
     bad = run("validator", "fetch", str(sid), "--out", str(tmp_path / "again"), ok=False)
     assert first in bad.output
 
+    # pending lists by phase for the active challenge; the private phase is not open yet.
+    listed = run("validator", "pending", "--challenge", "pi05-bundle", "--phase", "public").output
+    assert "public phase until" in listed and str(sid) in listed
+    private = json.loads(run("validator", "pending", "--challenge", "pi05-bundle", "--phase", "private", "--json").output)
+    assert private["items"] == [] and private["challenges"][0]["current_phase"] == "public"
+    assert run("validator", "pending", "--challenge", "pi05-bundle", "--phase", "x", ok=False).exit_code != 0
+
+    # Several ids in one run unlock the wallet once; one failing id does not stop the others.
+    loads = []
+
+    def counting_signer(name, hk, path=None):
+        loads.append(1)
+        return vkey
+
+    monkeypatch.setattr(wallet, "hotkey_signer", counting_signer)
+    multi = run("validator", "fetch", str(sid), "999999", "--out", str(tmp_path / "multi"), "--skip-weights", ok=False)
+    assert len(loads) == 1 and (tmp_path / "multi" / f"submission-{sid}" / "brain" / "policy.py").is_file()
+    assert "Ready" in multi.output and "#999999" in multi.output
+
     # A hotkey that is not linked to a validator account is refused.
     monkeypatch.setattr(wallet, "hotkey_signer", lambda name, hk, path=None: make_signer())
     refused = run("validator", "fetch", str(sid), "--out", str(tmp_path / "unlinked"), ok=False)

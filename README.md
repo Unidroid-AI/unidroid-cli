@@ -96,7 +96,7 @@ other dot file under `weights/` is refused.
 ## Validators
 
 ```bash
-udcli validator pending [--challenge pi05-franka-s1]
+udcli validator pending [--challenge pi05-franka-s1] [--phase public|private]   # API key only, no tokens
 udcli validator fetch 42 --out ./submission-42 --wallet validator --hotkey default   # signed by your linked hotkey; every hash checked
 ```
 
@@ -175,3 +175,5 @@ pytest
 
 `tests/protocol_vectors.json` is copied from `unidroid-backend`. `tests/test_backend_e2e.py` runs
 against the real backend when it's installed alongside, and is skipped otherwise.
+
+Fetch several submissions in one run so the wallet is unlocked once: `udcli validator fetch 42 43 --out ./subs` or `udcli validator fetch --all-pending --challenge pi05-franka-s1 --out ./subs` (each lands in `submission-<id>/`). Submissions this hotkey already evaluated are skipped (HTTP 409).
