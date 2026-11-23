@@ -48,6 +48,25 @@ class Api:
             raise ApiError(resp.status_code, _detail(resp))
         return resp.json() if resp.content else None
 
+    def signed_request(self, signer: Any, method: str, path: str, payload: Any = None) -> Any:
+        """Authenticate with a hotkey signature over method, path, timestamp, nonce and body. No Bearer key is sent."""
+        import json
+        import secrets
+        import time
+        from urllib.parse import urlsplit
+
+        from . import protocol
+
+        body = json.dumps(payload).encode() if payload is not None else b""
+        ts, nonce = int(time.time()), secrets.token_hex(16)
+        full_path = urlsplit(self.base).path.rstrip("/") + path
+        message = protocol.request_message(method, full_path, ts, nonce, body)
+        headers = {"X-Hotkey": signer.ss58, "X-Timestamp": str(ts), "X-Nonce": nonce,
+                   "X-Signature": signer.sign(message), "Authorization": ""}
+        if payload is not None:
+            headers["Content-Type"] = "application/json"
+        return self.request(method, path, content=body or None, headers=headers)
+
     def get(self, path: str, **kwargs: Any) -> Any:
         return self.request("GET", path, **kwargs)
 

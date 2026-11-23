@@ -19,6 +19,12 @@ COLDKEY_TYPE = "unidroid.coldkey"
 PUBLICATION_TERMS = "unidroid.publish-winners"
 
 
+def request_message(method: str, path_with_query: str, timestamp: int, nonce: str, body: bytes) -> bytes:
+    """What a hotkey signs to authenticate one HTTP request (X-Hotkey, X-Timestamp, X-Nonce, X-Signature)."""
+    body_hash = hashlib.sha256(body).hexdigest()
+    return f"{method.upper()}\n{path_with_query}\n{timestamp}\n{nonce}\n{body_hash}".encode()
+
+
 def canonical_json(obj: Any) -> bytes:
     return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 

@@ -42,3 +42,9 @@ def test_reference_signature_verifies():
     sub = VECTORS["submission"]
     assert sr25519.verify(bytes.fromhex(sub["signature_hex"]), sub["canonical_utf8"].encode(),
                           bytes.fromhex(VECTORS["public_key_hex"]))
+
+
+def test_request_message():
+    r = VECTORS["request"]
+    msg = protocol.request_message(r["method"], r["path"], r["timestamp"], r["nonce"], r["body_utf8"].encode())
+    assert msg == r["message_utf8"].encode()

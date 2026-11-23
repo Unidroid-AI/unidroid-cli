@@ -100,6 +100,7 @@ def test_submit_bundle_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.M
                 (Path(dest) / path).write_bytes(data)
 
     monkeypatch.setattr(hfrepo, "download", fake_download)
+    monkeypatch.setattr(wallet, "hotkey_signer", lambda name, hk, path=None: vkey)
     sid = max(s["id"] for s in json.loads(run("submission", "list", "--json", "--api-key", miner_key).output))
     assert str(sid) in run("validator", "pending", "--challenge", "pi05-bundle").output
     out = run("validator", "fetch", str(sid), "--out", str(tmp_path / "fetched")).output
@@ -114,3 +115,8 @@ def test_submit_bundle_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.M
     hub.repos["alice/pi05-weights"][sha][first] = b"tampered"
     bad = run("validator", "fetch", str(sid), "--out", str(tmp_path / "again"), ok=False)
     assert first in bad.output
+
+    # A hotkey that is not linked to a validator account is refused.
+    monkeypatch.setattr(wallet, "hotkey_signer", lambda name, hk, path=None: make_signer())
+    refused = run("validator", "fetch", str(sid), "--out", str(tmp_path / "unlinked"), ok=False)
+    assert "not linked" in str(refused.exception)

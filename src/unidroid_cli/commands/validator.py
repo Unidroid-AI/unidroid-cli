@@ -10,7 +10,7 @@ from typing import Optional
 import typer
 from rich.table import Table
 
-from .. import agent, hfrepo, protocol
+from .. import agent, hfrepo, protocol, wallet
 from .._common import api, console, emit_json, group, hash_progress, local_time, report
 from ..http import ApiError
 
@@ -25,7 +25,7 @@ def validator_pending(challenge: Optional[str] = typer.Option(None, "--challenge
     if as_json:
         return emit_json(data)
     if not data["hotkeys"]:
-        console.print("No linked validator hotkey: you can fetch bundles but not miners' read tokens.")
+        console.print("No linked validator hotkey: udcli validator fetch needs one (it signs the request).")
     table = Table("#", "challenge", "phase", "hotkey", "weights", "bundle", "deadline")
     for s in data["items"]:
         table.add_row(str(s["submission_id"]), s["challenge_id"], s["phase"], s["hotkey"][:10],
@@ -76,21 +76,31 @@ def _unpack(archive: Path, dest: Path, expected: list) -> list[str]:
 def validator_fetch(
     submission_id: int,
     out: Path = typer.Option(..., "--out", help="Empty folder to assemble the submission in (the brain's /submission)."),
-    token: bool = typer.Option(True, "--token/--no-token", help="Ask for the miner's read token (audited)."),
+    wallet_name: str = typer.Option("validator", "--wallet", help="Bittensor wallet name."),
+    wallet_hotkey: str = typer.Option("default", "--hotkey", help="Linked validator hotkey in that wallet."),
+    wallet_path: Optional[str] = typer.Option(None, "--wallet-path"),
     skip_weights: bool = typer.Option(False, "--skip-weights", help="Fetch and check the ZIP only."),
 ) -> None:
-    """Download one submission, check the ZIP, agent.yaml and every weights file against the signed hashes."""
-    client = api()
+    """Download one submission, check the ZIP, agent.yaml and every weights file against the signed hashes.
+
+    The request is signed by your linked validator hotkey; no API key is used. Only submissions of an active
+    challenge in its current evaluation phase can be fetched. Every fetch is audited.
+    """
+    signer = wallet.hotkey_signer(wallet_name, wallet_hotkey, wallet_path)
+    client = api(require_key=False)
     if out.exists() and any(out.iterdir()):
         raise ApiError(400, f"{out} is not empty")
-    out.mkdir(parents=True, exist_ok=True)
     try:
-        grant = client.post(f"/v1/validator/submissions/{submission_id}/access", json={"bundle": True, "token": token})
+        grant = client.signed_request(signer, "POST", f"/v1/validator/submissions/{submission_id}/fetch",
+                                      {"bundle": True, "token": True})
     except ApiError as exc:
-        if not token or exc.status != 403:
-            raise
-        console.print("No linked validator hotkey; fetching without the miner's read token.")
-        grant = client.post(f"/v1/validator/submissions/{submission_id}/access", json={"bundle": True, "token": False})
+        hints = {
+            401: "the hotkey signature was refused: check the hotkey and that this machine's clock is correct",
+            403: "this hotkey must be linked to an activated validator account and be a validator candidate",
+            404: "the submission is not in an active challenge's current evaluation phase",
+        }
+        raise ApiError(exc.status, f"{exc.detail} ({hints[exc.status]})" if exc.status in hints else exc.detail) from None
+    out.mkdir(parents=True, exist_ok=True)
     problems: list[str] = []
     if grant["mode"] == "bundle":
         b = grant["bundle"]

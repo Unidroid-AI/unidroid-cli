@@ -97,7 +97,7 @@ other dot file under `weights/` is refused.
 
 ```bash
 udcli validator pending [--challenge pi05-franka-s1]
-udcli validator fetch 42 --out ./submission-42          # every hash checked against what the miner signed
+udcli validator fetch 42 --out ./submission-42 --wallet validator --hotkey default   # signed by your linked hotkey; every hash checked
 ```
 
 ## BenchHub
