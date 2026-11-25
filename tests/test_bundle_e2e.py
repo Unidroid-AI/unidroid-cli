@@ -12,15 +12,20 @@ pytest.importorskip("unidroid_backend")
 pytest.importorskip("sr25519")
 
 from test_agent import make_submission  # noqa: E402
-from test_backend_e2e import ADMIN, api_key, backend, iso, make_signer, run, signup  # noqa: E402, F401
+from test_backend_e2e import ADMIN, api_key, backend, iso, make_signer, run, signup, write_bundle  # noqa: E402, F401
 from unidroid_cli import hfrepo, wallet  # noqa: E402
 
 
 def test_submit_bundle_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     client, hub, set_chain, platform = backend
-    admin = {"Authorization": f"Bearer {signup(client, ADMIN)['token']}"}
+    admin_signup = signup(client, ADMIN)
+    admin = {"Authorization": f"Bearer {admin_signup['token']}"}
     client.patch("/v1/admin/brains/pi0.5-v0", headers=admin,
                  json={"image": "ghcr.io/unidroid/brain-pi0.5-v0@sha256:def"})
+    run("auth", "login", "--key", api_key(client, admin_signup["token"]))
+    run("bench", "upload", str(write_bundle(tmp_path / "bpub", "b-pub")), "--visibility", "public")
+    assert client.post("/v1/admin/benchmarks/b-pub/accept", headers=admin,
+                       json={"visibility": "public"}).status_code == 200
     now = datetime.now(UTC)
     names = ["contest_start", "eval_start", "review_start", "reward_start", "reward_end"]
     sched = {n: iso(now - timedelta(minutes=30) + timedelta(hours=i)) for i, n in enumerate(names)}
@@ -29,8 +34,10 @@ def test_submit_bundle_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.M
         "task_repo": "https://github.com/unidroid/franka-tabletop",
         "eval_repo": "https://github.com/unidroid/franka-eval", "task_commit": "a" * 40, "eval_commit": "b" * 40, "brain_comm_commit": "c" * 40,
         "sandbox_image": "ghcr.io/unidroid-ai/sandbox-isaaclab@sha256:" + "d" * 64,
-        "public_eval": "num_episodes: 1\n",
-        "private_eval": "num_episodes: 2\n", "fee_base_rao": 100_000_000, "status": "active", **sched})
+        "public_eval": "runtime: brain\nbenchmark_env_id: b-pub\nnum_episodes: 1\nbrain:\n  socket_dir: /run/brain\n",
+        "private_eval": "runtime: brain\nbenchmark_env_id: b-pub\nnum_episodes: 2\nbrain:\n  socket_dir: /run/brain\n",
+        "public_benchmark_id": "b-pub", "private_benchmark_id": "b-pub",
+        "fee_base_rao": 100_000_000, "status": "active", **sched})
     assert r.status_code == 200, r.text
 
     miner = signup(client, "m@x.test")
@@ -94,7 +101,7 @@ def test_submit_bundle_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.M
     assert client.post(f"/v1/admin/users/{vid}/hotkeys", headers=admin, json={"ss58": vkey.ss58}).status_code == 200
     run("auth", "login", "--key", api_key(client, validator["token"]))
 
-    def fake_download(repo, sha, token, dest):
+    def fake_download(repo, sha, token, dest, *, declared=None):
         assert token == "hf_alice_read"
         for path, data in hub.repos[repo][sha].items():
             if path != ".gitattributes":

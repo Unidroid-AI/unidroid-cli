@@ -5,7 +5,6 @@ from pathlib import Path
 import pytest
 
 from unidroid_cli import bench, checks
-from unidroid_cli.cli import docker_command
 
 
 def test_checks_rules():
@@ -76,13 +75,25 @@ def test_manifest_file(tmp_path: Path):
     assert bench.read_manifest_file(tmp_path)["id"] == "x"
 
 
-def test_docker_command_is_sandboxed(tmp_path: Path):
-    cmd = docker_command("img:1", tmp_path, {"b1": tmp_path}, tmp_path, tmp_path, "all")
-    joined = " ".join(cmd)
-    for flag in ("--network none", "--cap-drop ALL", "--read-only", ":/model:ro", ":/benchmark/b1:ro", "--gpus all"):
-        assert flag in joined
-    assert cmd[-1] == "img:1"
+def test_validator_unpack_rejects_symlink_and_compressed_entries(tmp_path: Path):
+    import io
+    from unidroid_cli.commands.validator import _unpack
 
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("agent.yaml", b"a: 1\n")
+    zpath = tmp_path / "compressed.zip"
+    zpath.write_bytes(buf.getvalue())
+    problems1 = _unpack(zpath, tmp_path / "out1", [("agent.yaml", "0" * 64, 5)])
+    assert any("uncompressed" in p for p in problems1)
 
-def test_docker_command_without_gpus_has_no_gpu_flag(tmp_path: Path):
-    assert "--gpus" not in docker_command("img", tmp_path, {}, tmp_path, tmp_path, "")
+    buf2 = io.BytesIO()
+    with zipfile.ZipFile(buf2, "w", compression=zipfile.ZIP_STORED) as zf:
+        zi = zipfile.ZipInfo("brain/link.py")
+        zi.create_system = 3
+        zi.external_attr = (0o120777 << 16)
+        zf.writestr(zi, b"../secret")
+    zpath2 = tmp_path / "symlink.zip"
+    zpath2.write_bytes(buf2.getvalue())
+    problems2 = _unpack(zpath2, tmp_path / "out2", [("brain/link.py", "0" * 64, 9)])
+    assert any("symlink" in p for p in problems2)

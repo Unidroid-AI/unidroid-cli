@@ -1,7 +1,7 @@
 # udcli - Unidroid CLI
 
 Submit robotics models (VLAs, WAMs, world models) to [Unidroid](https://unidroid.ai) challenges,
-manage your account, evaluate locally and use BenchHub.
+manage your account, and use BenchHub.
 
 ```bash
 pip install unidroid-cli            # core
@@ -26,7 +26,7 @@ lists what a group can do.
 | `auth` | `login`, `logout`, `whoami`, `keys list\|create\|revoke\|delete`, `hf set\|status\|remove` | Who you are, API keys, the Hugging Face read token |
 | `account` | `balance`, `ledger`, `claim`, `coldkey list\|register\|remove` | Platform balance, TAO deposits, coldkeys |
 | `challenge` | `list`, `show`, `leaderboard` | Browsing challenges |
-| `submission` | `hash`, `push`, `check`, `eval`, `submit`, `resume`, `list`, `show` | Your entries, from preparing to results |
+| `submission` | `hash`, `push`, `check`, `submit`, `resume`, `list`, `show` | Your entries, from preparing to results |
 | `bench` | `list`, `info`, `download`, `upload`, `link`, `status`, `cache list\|info\|clear` | BenchHub benchmarks |
 | `dataset` | `list`, `info`, `mine`, `buy`, `download`, `upload`, `media`, `uploads`, `discard`, `set-price`, `edit`, `pending`, `approve`, `reject`, `archive`, `restore` | Datasets for sale |
 | `validator` | `pending`, `fetch` | Validator accounts |
@@ -51,19 +51,12 @@ udcli challenge list
 udcli challenge show pi05-libero-s1
 udcli submission hash --path ./my-submission
 udcli submission check --path ./my-submission --challenge pi05-libero-s1
-udcli submission eval --challenge pi05-libero-s1 --hf-repo you/pi05-libero   # docker + GPU, same sandbox as validators
-udcli submission eval --challenge pi05-libero-s1 --model-dir ./model          # a local model folder, mounted at /model
 udcli submission submit --path ./my-submission --hf-repo you/pi05-libero --challenge pi05-libero-s1 \
              --wallet miner --hotkey default
 udcli submission list
 udcli submission show 42                      # each validator's status, score, error, success rate, episodes
-udcli submission show 42 --compare udcli-eval-pi05-libero-s1-<ts>/out/results.json
 udcli challenge leaderboard pi05-libero-s1
 ```
-
-`submission eval` runs the public eval config on the challenge's public benchmarks in the validator sandbox.
-`submission show --compare` puts that local `results.json` next to what validators reported: the score, the
-success rate and episode count, and whether your run used the same eval config (by sha256).
 
 Every submission is a folder: `agent.yaml`, `brain/`, `train/`, optional `tests/` and `docs/`, and `weights/`.
 Weights go to your own Hugging Face repo; the rest goes to Unidroid as one deterministic ZIP. `agent.yaml` lists

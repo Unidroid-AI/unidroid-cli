@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import secrets
+import time
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
-from . import __version__, config
+from . import __version__, config, protocol
 
 # Tests replace this to route requests to an in-process app.
 TRANSPORT: httpx.BaseTransport | None = None
@@ -35,13 +38,14 @@ class Api:
         if require_key and not self.key:
             raise ApiError(401, "not logged in: pass --api-key, or run `udcli auth login`")
         headers = {"User-Agent": f"udcli/{__version__}"}
-        if self.key:
-            headers["Authorization"] = f"Bearer {self.key}"
         self.client = httpx.Client(base_url=self.base, headers=headers, timeout=60, transport=TRANSPORT)
 
     def request(self, method: str, path: str, **kwargs: Any) -> Any:
+        headers = dict(kwargs.pop("headers", None) or {})
+        if self.key and "X-Signature" not in headers and "Authorization" not in headers:
+            headers["Authorization"] = f"Bearer {self.key}"
         try:
-            resp = self.client.request(method, path, **kwargs)
+            resp = self.client.request(method, path, headers=headers or None, **kwargs)
         except httpx.HTTPError as exc:
             raise ApiError(0, f"cannot reach {self.base}: {exc}") from exc
         if resp.status_code >= 400:
@@ -49,20 +53,17 @@ class Api:
         return resp.json() if resp.content else None
 
     def signed_request(self, signer: Any, method: str, path: str, payload: Any = None) -> Any:
-        """Authenticate with a hotkey signature over method, path, timestamp, nonce and body. No Bearer key is sent."""
-        import json
-        import secrets
-        import time
-        from urllib.parse import urlsplit
-
-        from . import protocol
-
-        body = json.dumps(payload).encode() if payload is not None else b""
+        """Authenticate with a hotkey signature over method, path, timestamp, nonce and canonical JSON body."""
+        body = protocol.canonical_json(payload) if payload is not None else b""
         ts, nonce = int(time.time()), secrets.token_hex(16)
         full_path = urlsplit(self.base).path.rstrip("/") + path
         message = protocol.request_message(method, full_path, ts, nonce, body)
-        headers = {"X-Hotkey": signer.ss58, "X-Timestamp": str(ts), "X-Nonce": nonce,
-                   "X-Signature": signer.sign(message), "Authorization": ""}
+        headers = {
+            "X-Hotkey": signer.ss58,
+            "X-Timestamp": str(ts),
+            "X-Nonce": nonce,
+            "X-Signature": signer.sign(message),
+        }
         if payload is not None:
             headers["Content-Type"] = "application/json"
         return self.request(method, path, content=body or None, headers=headers)

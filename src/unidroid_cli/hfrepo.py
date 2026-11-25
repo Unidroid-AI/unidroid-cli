@@ -68,8 +68,8 @@ def resolve(repo: str, revision: str, token: str | None) -> RepoSnapshot:
     return RepoSnapshot(repo, info.sha, files)
 
 
-def download(repo: str, sha: str, token: str | None, dest) -> None:
-    """Every file of one commit into ``dest``. Hugging Face's ``.cache/`` and ``.gitattributes`` are removed."""
+def download(repo: str, sha: str, token: str | None, dest, *, declared: dict[str, str] | None = None) -> None:
+    """Every file of one commit into ``dest``. Hugging Face's ``.cache/``, ``.gitattributes``, and undeclared README.md are removed."""
     import shutil
     from pathlib import Path
 
@@ -82,6 +82,8 @@ def download(repo: str, sha: str, token: str | None, dest) -> None:
         raise HfRepoError(f"cannot download {repo}@{sha}: {exc}") from exc
     shutil.rmtree(dest / ".cache", ignore_errors=True)
     (dest / ".gitattributes").unlink(missing_ok=True)
+    if declared is not None and "README.md" not in declared:
+        (dest / "README.md").unlink(missing_ok=True)
 
 
 HF_GENERATED = (".gitattributes",)

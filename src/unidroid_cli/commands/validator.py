@@ -58,26 +58,45 @@ def _download_zip(url: str, target: Path) -> str:
 
 
 def _unpack(archive: Path, dest: Path, expected: list) -> list[str]:
-    """Extract the ZIP and compare every entry with the hashes stored at submission. Returns the problems."""
+    """Extract the ZIP safely and compare every entry with the hashes stored at submission."""
     import zipfile
 
     want = {path: sha for path, sha, _ in expected}
     problems = []
+    seen_lower: set[str] = set()
+    root = dest.resolve()
     with zipfile.ZipFile(archive) as zf:
-        names = [i.filename for i in zf.infolist()]
-        for name in names:
+        infos = zf.infolist()
+        names = [i.filename for i in infos]
+        for info in infos:
+            name = info.filename
+            if name.endswith("/"):
+                problems.append(f"{name}: directory entries are not allowed")
+                continue
             problem = agent.bundle_entry_problem(name)
             if problem:
                 problems.append(problem)
+            if name.lower() in seen_lower:
+                problems.append(f"{name}: two entries differ only by case")
+            seen_lower.add(name.lower())
+            if (info.external_attr >> 16) & 0o170000 == 0o120000:
+                problems.append(f"{name}: symlinks are not allowed")
+            if info.flag_bits & 0x1:
+                problems.append(f"{name}: encrypted entries are not allowed")
+            if info.compress_type != zipfile.ZIP_STORED or info.compress_size != info.file_size:
+                problems.append(f"{name}: entries must be stored uncompressed")
+            target = (root / name).resolve()
+            if root not in target.parents:
+                problems.append(f"{name}: path leaves the submission folder")
         if problems:
             return problems
-        for name in names:
-            target = dest / name
+        for info in infos:
+            target = (root / info.filename).resolve()
             target.parent.mkdir(parents=True, exist_ok=True)
-            with zf.open(name) as src, target.open("wb") as out:
+            with zf.open(info) as src, target.open("wb") as out:
                 shutil.copyfileobj(src, out)
-            if agent.hash_file(target)[1] != want.get(name):
-                problems.append(f"{name}: sha256 differs from the stored bundle")
+            if agent.hash_file(target)[1] != want.get(info.filename):
+                problems.append(f"{info.filename}: sha256 differs from the stored bundle")
     problems += [f"{p}: missing from the ZIP" for p in sorted(set(want) - set(names))]
     return problems
 
@@ -125,7 +144,13 @@ def _fetch_one(client, signer, submission_id: int, out: Path, skip_weights: bool
         declared, weights_dir = {}, out
     if not skip_weights:
         console.print(f"Downloading {grant['hf_repo']}@{grant['commit_sha'][:10]}...")
-        hfrepo.download(grant["hf_repo"], grant["commit_sha"], grant["hf_token"], weights_dir)
+        hfrepo.download(
+            grant["hf_repo"],
+            grant["commit_sha"],
+            grant["hf_token"],
+            weights_dir,
+            declared=declared if grant["mode"] == "bundle" else None,
+        )
         if grant["mode"] == "bundle":
             problems += agent.weights_diff(declared, agent.hash_weights(out, hash_progress))
     return problems

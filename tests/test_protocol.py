@@ -48,3 +48,16 @@ def test_request_message():
     r = VECTORS["request"]
     msg = protocol.request_message(r["method"], r["path"], r["timestamp"], r["nonce"], r["body_utf8"].encode())
     assert msg == r["message_utf8"].encode()
+
+
+def test_result_and_bundle_entry_parity_vectors():
+    from unidroid_cli import agent
+
+    res = VECTORS["result"]
+    assert hashlib.sha256(protocol.canonical_json(res["results"])).hexdigest() == res["results_sha256"]
+    assert protocol.canonical_json(res["payload"]) == res["canonical_utf8"].encode("utf-8")
+
+    for valid_path in VECTORS["bundle_entry_cases"]["valid"]:
+        assert agent.bundle_entry_problem(valid_path) is None, valid_path
+    for invalid_path in VECTORS["bundle_entry_cases"]["invalid"]:
+        assert agent.bundle_entry_problem(invalid_path) is not None, invalid_path

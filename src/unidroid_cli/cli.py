@@ -13,10 +13,9 @@ from ._common import CONTEXT, STATE, console, err
 from .commands import account, auth, challenge, submission, validator
 from .commands import bench as bench_cmd
 from .commands import dataset as dataset_cmd
-from .commands.submission import docker_command
 from .http import ApiError
 
-__all__ = ["app", "console", "docker_command", "err", "main"]
+__all__ = ["app", "console", "err", "main"]
 
 _AUTH_FLAGS = {"--api-key": "api_key", "--api-url": "api_url"}
 

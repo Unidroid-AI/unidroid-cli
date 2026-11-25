@@ -241,13 +241,18 @@ def test_destructive_commands_ask_first(requests_seen, args: list[str]):
     assert len(requests_seen) == 1
 
 
-def test_eval_path_is_still_accepted_as_model_dir(requests_seen, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-    ch = {"id": "c1", "public_eval": "a: 1\n", "benchmarks": {"public": None, "private": None}}
-    monkeypatch.setattr(http.Api, "request", lambda self, method, path, **kw: ch)
-    model = tmp_path / "m"
-    model.mkdir()
-    for flag in ("--model-dir", "--path"):
-        result = CliRunner().invoke(cli.app, ["submission", "eval", "--challenge", "c1", "--image", "img", flag,
-                                              str(model), "--out", str(tmp_path / f"ev{flag}"), "--dry-run"])
-        assert result.exit_code == 0, result.output
-        assert f"{model.resolve()}:/model:ro" in result.output.replace("\\\\", "\\")
+def test_signed_request_uses_canonical_json_and_omits_bearer_token(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    seen = []
+
+    def fake_send(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"ok": True})
+
+    monkeypatch.setattr(http, "TRANSPORT", httpx.MockTransport(fake_send))
+    signer = type("S", (), {"ss58": "5Fake", "sign": lambda self, msg: msg.decode("utf-8").splitlines()[-1]})()
+    client = http.Api(api_url="https://api.example", api_key="secret-bearer-key", require_key=False)
+    assert client.signed_request(signer, "POST", "/v1/validator/submissions/1/fetch", {"token": True, "bundle": True}) == {"ok": True}
+    req = seen[0]
+    assert req.content == b'{"bundle":true,"token":true}'
+    assert "Authorization" not in req.headers
+    assert req.headers["X-Hotkey"] == "5Fake"

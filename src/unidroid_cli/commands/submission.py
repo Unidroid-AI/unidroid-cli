@@ -1,14 +1,10 @@
-"""udcli submission: prepare, check, evaluate, submit and track your entries."""
+"""udcli submission: prepare, check, submit and track your entries."""
 
 from __future__ import annotations
 
 import hashlib
 import json
-import os
 import secrets
-import shlex
-import shutil
-import subprocess
 import time
 from pathlib import Path
 from typing import Optional
@@ -16,11 +12,11 @@ from typing import Optional
 import typer
 from rich.table import Table
 
-from .. import agent, bench, checks, compare, config, hfrepo, protocol, uploads, wallet
-from .._common import api, console, emit_json, err, group, hash_progress, local_time, pick_challenge, report, tao
+from .. import agent, checks, config, hfrepo, protocol, uploads, wallet
+from .._common import api, console, emit_json, group, hash_progress, local_time, pick_challenge, report, tao
 from ..http import Api, ApiError
 
-app = group("Your entries, in order: hash, push, check, eval, submit, then list and show.")
+app = group("Your entries, in order: hash, push, check, submit, then list and show.")
 
 
 # ------------------------------------------------------------------ prepare a submission folder
@@ -100,89 +96,6 @@ def submission_check(
                 raise ApiError(403, f"{ch['id']} is in test mode; only whitelisted accounts can submit")
             raise ApiError(409, f"{ch['id']} is in its {ch['current_period']} period; uploads are closed")
     report(_check_submission_folder(path).problems)
-
-
-# ------------------------------------------------------------------ local evaluation
-
-def docker_command(image: str, model: Path, benches: dict[str, Path], out: Path, cfg: Path, gpus: str) -> list[str]:
-    """Same sandbox as the validator."""
-    cmd = ["docker", "run", "--rm", "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-           "--read-only", "--tmpfs", "/tmp:rw,exec,size=16g", "--shm-size", "8g", "-e", "HOME=/tmp"]
-    mounts = [f"{model.resolve()}:/model:ro", f"{out.resolve()}:/out", f"{cfg.resolve()}:/config:ro",
-              *(f"{path.resolve()}:/benchmark/{bench_id}:ro" for bench_id, path in benches.items())]
-    for m in mounts:
-        cmd += ["-v", m]
-    if gpus:
-        cmd += ["--gpus", gpus]
-    return cmd + [image]
-
-
-@app.command("eval")
-def submission_eval(
-    challenge: Optional[str] = typer.Option(None, "--challenge"),
-    model_dir: Optional[Path] = typer.Option(
-        None, "--model-dir", help="Local model folder, mounted at /model (not the submission folder)."),
-    path: Optional[Path] = typer.Option(None, "--path", hidden=True, help="Old name of --model-dir."),
-    hf_repo: Optional[str] = typer.Option(None, "--hf-repo"),
-    revision: str = typer.Option("main", "--revision"),
-    hf_token: Optional[str] = typer.Option(None, "--hf-token", envvar="HF_TOKEN"),
-    image: Optional[str] = typer.Option(None, "--image", help="Evaluator container image."),
-    gpus: str = typer.Option("all", "--gpus", help="Docker --gpus value; empty for CPU."),
-    out_dir: Optional[Path] = typer.Option(None, "--out"),
-    dry_run: bool = typer.Option(False, "--dry-run", help="Print the docker command only."),
-) -> None:
-    """Evaluate a model locally: run an evaluator image with the challenge's public eval config.
-
-    Linked public benchmarks are mounted for the image, in the same sandbox as validators.
-    """
-    client = api()
-    ch = pick_challenge(client, challenge)
-    public_eval = ch.get("public_eval") or ""
-    if not isinstance(public_eval, str) or not public_eval.strip():
-        raise ApiError(400, f"{ch['id']} has no public evaluation to run locally")
-    pub_bench = (ch.get("benchmarks") or {}).get("public")
-    public = [pub_bench] if pub_bench and pub_bench.get("visibility") == "public" else []
-    if not image:
-        pinned = (ch.get("pins") or {}).get("sandbox_image")
-        hint = (f" (the challenge's pinned sandbox image is {pinned}, but it needs the task, eval and brain-comm "
-                "checkouts mounted as validators do, so pass an evaluator image that runs standalone)") if pinned else ""
-        raise ApiError(400, "pass --image with an evaluator container image" + hint)
-    benches = {b["id"]: bench.download(client, b["id"],
-                                                 config.bench_cache_dir()) for b in public}
-    if path and not model_dir:
-        err.print("[yellow]--path is now --model-dir for `submission eval`; the old name will be removed.[/yellow]")
-        model_dir = path
-    if model_dir:
-        model = model_dir
-    elif hf_repo:
-        from huggingface_hub import snapshot_download
-
-        token = hfrepo.local_token(hf_token)
-        snap = hfrepo.resolve(hf_repo, revision, token)
-        model = config.home() / "models" / hf_repo.replace("/", "__") / snap.commit_sha
-        snapshot_download(hf_repo, revision=snap.commit_sha, token=token or False, local_dir=model)
-    else:
-        raise ApiError(400, "pass --model-dir or --hf-repo")
-    out = out_dir or Path(f"udcli-eval-{ch['id']}-{int(time.time())}")
-    cfg = out / "config"
-    (out / "out").mkdir(parents=True, exist_ok=True)
-    cfg.mkdir(parents=True, exist_ok=True)
-    # Bytes, not text: the config sha256 must match the platform's on Windows too.
-    (cfg / "eval.yaml").write_bytes(public_eval.encode("utf-8"))
-    cmd = docker_command(image, model, benches, out / "out", cfg, gpus)
-    typer.echo(subprocess.list2cmdline(cmd) if os.name == "nt" else shlex.join(cmd))
-    if dry_run:
-        return
-    if not shutil.which("docker"):
-        raise ApiError(400, "docker is not installed or not on PATH")
-    code = subprocess.call(cmd)
-    results_path = out / "out" / "results.json"
-    if code != 0 or not results_path.is_file():
-        raise ApiError(1, f"evaluator failed (exit code {code}); see the output above")
-    results = json.loads(results_path.read_text(encoding="utf-8"))
-    console.print(f"[green]Score {results.get('score')}[/green]  metrics={results.get('metrics')}  ({results_path})")
-    console.print(f"Compare with validators: udcli submission show <submission-id> --compare {results_path}",
-                  markup=False)
 
 
 # ------------------------------------------------------------------ submit
@@ -316,7 +229,6 @@ def _submit_bundle(client: Api, ch: dict, path: Path, hf_repo: str, revision: st
     report_ = _refresh_hashes(path, write_hashes)
     declared = agent.declared_weights(report_.config)
     token = hfrepo.local_token()
-    # Terms and fee come first: nothing is pushed to Hugging Face until the miner has agreed.
     _terms_and_fee(client, ch, yes)
 
     if skip_upload:
@@ -417,33 +329,9 @@ def _pct(x: Optional[float]) -> str:
     return "-" if x is None else f"{x * 100:.0f}%"
 
 
-def _print_comparison(c: compare.Comparison) -> None:
-    console.print("\n[bold]Local run vs validators[/bold]")
-    if c.config == "different":
-        console.print("[yellow]Your run used a different eval config than validators; scores are not comparable.[/yellow]")
-    elif c.config == "unknown":
-        console.print("Config: no <run>/config/eval.yaml next to the results; cannot check it matched.")
-    else:
-        console.print("Config: [green]same public eval config as validators[/green]")
-    local = "-" if c.local_score is None else f"{c.local_score:.4f}"
-    platform = "-" if c.platform_score is None else f"{c.platform_score:.4f}"
-    gap = "" if c.gap is None else f"  (local {c.gap:+.4f})"
-    console.print(f"Score: local {local}, platform score {platform}{gap}", markup=False)
-    if c.local_success_rate is not None or c.local_episodes is not None:
-        episodes = "-" if c.local_episodes is None else str(c.local_episodes)
-        console.print(f"Local run: success rate {_pct(c.local_success_rate)}, {episodes} episodes", markup=False)
-    for v in c.validators:
-        diff = "" if c.local_score is None else f"  ({c.local_score - v.score:+.4f})"
-        episodes = "-" if v.episodes is None else str(v.episodes)
-        console.print(f"  {v.name}: {v.score:.4f}{diff}, success rate {_pct(v.success_rate)}, {episodes} episodes",
-                      markup=False)
-
-
 @app.command("show")
 def submission_show(
     submission_id: int,
-    compare_path: Optional[Path] = typer.Option(
-        None, "--compare", help="results.json from `udcli submission eval` (<run>/out/results.json) to compare."),
     as_json: bool = typer.Option(False, "--json"),
 ) -> None:
     """Every validator's status, score and error on a submission, per phase, with its success rate and episode count."""
@@ -474,9 +362,3 @@ def submission_show(
             console.print(table)
         if not p["detail_visible"] and p["results"]:
             console.print("  Success rate and episodes appear once the private config is revealed.")
-    if compare_path:
-        public = next((p for p in ev["phases"] if p["phase"] == "public"), None)
-        if public is None:
-            raise ApiError(400, f"{ev['challenge_id']} has no public evaluation to compare with")
-        local = json.loads(compare_path.read_text(encoding="utf-8"))
-        _print_comparison(compare.compare(local, public, compare.local_config_sha256(compare_path)))

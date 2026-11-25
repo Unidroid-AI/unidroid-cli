@@ -158,14 +158,29 @@ def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     now = datetime.now(UTC)
     names = ["contest_start", "eval_start", "review_start", "reward_start", "reward_end"]
     sched = {n: iso(now - timedelta(minutes=30) + timedelta(hours=i)) for i, n in enumerate(names)}
-    public_eval = "num_episodes: 10\nseeds: [1]\n"
+    public_eval = (
+        "runtime: brain\n"
+        "benchmark_env_id: libero-public\n"
+        "num_episodes: 10\n"
+        "seeds: [1]\n"
+        "brain:\n"
+        "  socket_dir: /run/brain\n"
+    )
+    private_eval = (
+        "runtime: brain\n"
+        "benchmark_env_id: libero-hidden\n"
+        "num_episodes: 50\n"
+        "seeds: [5]\n"
+        "brain:\n"
+        "  socket_dir: /run/brain\n"
+    )
     r = client.post("/v1/admin/challenges", headers=admin, json={
         "id": "pi05-s1", "name": "pi0.5 S1", "brain_id": "pi0.5-v0", "simulation": "isaacsim",
         "task_repo": "https://github.com/unidroid/franka-tabletop",
         "eval_repo": "https://github.com/unidroid/franka-eval",
         "task_commit": "a" * 40, "eval_commit": "b" * 40, "brain_comm_commit": "c" * 40,
         "sandbox_image": "ghcr.io/unidroid-ai/sandbox-isaaclab@sha256:" + "d" * 64,
-        "public_eval": public_eval, "private_eval": "num_episodes: 50\nseeds: [5]\n",
+        "public_eval": public_eval, "private_eval": private_eval,
         "fee_base_rao": 100_000_000, "status": "active",
         "public_benchmark_id": "libero-public", "private_benchmark_id": "libero-hidden", **sched})
     assert r.status_code == 200, r.text
@@ -216,7 +231,7 @@ def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert row["brain"]["id"] == "pi0.5-v0" and row["robots"] == [{"robot": "franka-panda", "robot_type": "arm"}]
     shown = run("challenge", "show", "pi05-s1").output
     assert "private: libero-hidden" in shown and "pi0.5-v0" in shown
-    assert "private eval  YAML (2 lines)" in shown and "seeds: [5]" not in shown
+    assert "private eval  YAML (6 lines)" in shown and "seeds: [5]" not in shown
     assert "github.com/unidroid/franka-tabletop" in shown
     assert "All checks passed" in run("submission", "check", "--path", str(root), "--challenge", "pi05-s1").output
     out = run("submission", "submit", "--path", str(root), "--hf-repo", "alice/pi05", "--yes")
@@ -226,15 +241,6 @@ def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     sub_id = json.loads(run("submission", "list", "--json").output)[0]["id"]
     shown = run("submission", "show", str(sub_id)).output
     assert "[counted]" in shown and "public evaluation, running: score -" in shown
-    run_dir = tmp_path / "local-run"
-    (run_dir / "out").mkdir(parents=True)
-    (run_dir / "config").mkdir()
-    (run_dir / "config" / "eval.yaml").write_bytes(public_eval.encode())
-    (run_dir / "out" / "results.json").write_text(json.dumps({
-        "schema_version": 1, "score": 0.5, "metrics": {"success_rate": 0.5, "episodes": 2}}))
-    compared = run("submission", "show", str(sub_id), "--compare", str(run_dir / "out" / "results.json")).output
-    assert "same public eval config as validators" in compared and "Score: local 0.5000" in compared
-    assert "Local run: success rate 50%, 2 episodes" in compared
 
     # A replayed / closed-window submission surfaces the server's reason.
     bad = run("submission", "submit", "--path", str(root), "--hf-repo", "alice/pi05", "--challenge", "nope",
@@ -259,12 +265,3 @@ def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     listed = {b["id"]: b["source"] for b in json.loads(run("bench", "list", "--json").output)}
     assert listed["franka-tabletop-v13"] == {"kind": "envhub", "envhub_env_id": "franka-tabletop-v13"}
     assert listed["libero-public"]["kind"] == "hosted"
-
-    # Local eval wiring (dry run).
-    model = tmp_path / "model"
-    model.mkdir()
-    out = run("submission", "eval", "--model-dir", str(model), "--out", str(tmp_path / "ev"), "--dry-run",
-              "--image", "ghcr.io/unidroid/eval:1")
-    assert "--network none" in out.output and "/benchmark/libero-public:ro" in out.output
-    assert "ghcr.io/unidroid/eval:1" in out.output
-    assert (tmp_path / "ev" / "config" / "eval.yaml").read_text() == public_eval

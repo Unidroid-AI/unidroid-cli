@@ -58,7 +58,7 @@ class LocalWeight:
 def path_problem(path: str) -> str | None:
     if not path or len(path) > 400:
         return "empty or too long path"
-    if "\\" in path or path.startswith("/"):
+    if "\\" in path or path.startswith("/") or re.match(r"^[A-Za-z]:", path):
         return f"{path}: use relative paths with '/' separators"
     if unicodedata.normalize("NFC", path) != path:
         return f"{path}: path is not NFC-normalized"
@@ -87,6 +87,8 @@ def bundle_entry_problem(path: str) -> str | None:
     parts = path.split("/")
     if any(part.startswith(".") for part in parts):
         return f"{path}: dot files are not allowed in the bundle"
+    if "__pycache__" in parts:
+        return f"{path}: __pycache__ is not allowed in the bundle"
     if parts[0] == WEIGHTS_DIR:
         return f"{path}: weights/ goes to Hugging Face, not into the bundle"
     if len(parts) == 1:
