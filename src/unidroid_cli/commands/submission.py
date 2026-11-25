@@ -12,7 +12,7 @@ from typing import Optional
 import typer
 from rich.table import Table
 
-from .. import agent, checks, config, hfrepo, protocol, uploads, wallet
+from .. import agent, checks, config, hfrepo, protocol, templates, uploads, wallet
 from .._common import api, console, emit_json, group, hash_progress, local_time, pick_challenge, report, tao
 from ..http import Api, ApiError
 
@@ -31,6 +31,22 @@ def _check_submission_folder(path: Path, *, hash_weights: bool = True) -> agent.
         console.print(f"Bundle: {len(report_.bundle)} files, {size / 1e6:.2f} MB. Weights: {len(report_.local)} files, "
                       f"{weights / 1e9:.2f} GB.")
     return report_
+
+
+@app.command("init")
+def submission_init(
+    brain: str = typer.Option(..., "--brain", help="Brain id, e.g. pi0.5-v0, gr00t-n17-v0 or flux3-action-v0."),
+    path: Path = typer.Option(Path("./my-submission"), "--path", help="New submission folder (must not exist)."),
+    source: Optional[str] = typer.Option(None, "--source", envvar=templates.SOURCE_ENV,
+                                         help="Folder or git URL prefix that holds the unidroid-template-* repos."),
+) -> None:
+    """Start a submission folder from the brain's template, then add your weights to weights/."""
+    try:
+        template = templates.create(brain, path, source)
+    except templates.TemplateError as exc:
+        raise ApiError(400, str(exc)) from None
+    console.print(f"[green]Created[/green] {path} from {template.name}. Add your weights to {path / 'weights'}, "
+                  f"then run `udcli submission hash --path {path}`.")
 
 
 @app.command("hash")
