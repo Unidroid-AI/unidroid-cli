@@ -64,7 +64,7 @@ the sha256 of every file under `weights/`, and the hotkey signs those hashes wit
 commit available and unchanged until Review ends, or you're disqualified. Winners are copied to Unidroid's HF org
 before payout; the published copy also holds the ZIP.
 
-Start from the brain's template, `unidroid-template-<brain>` (`pi05`, `groot17` or `flux`), published in the
+Start from the brain's template, `template-<brain>` (`pi05`, `groot17` or `flux`), published in the
 [Unidroid-AI](https://github.com/Unidroid-AI) GitHub organization. `init` clones from there; set
 `UNIDROID_TEMPLATES_URL` (or pass `--source`) to use a different git URL prefix or a local folder.
 

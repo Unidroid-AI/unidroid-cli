@@ -38,7 +38,7 @@ def submission_init(
     brain: str = typer.Option(..., "--brain", help="Brain id, e.g. pi0.5-v0, gr00t-n17-v0 or flux3-action-v0."),
     path: Path = typer.Option(Path("./my-submission"), "--path", help="New submission folder (must not exist)."),
     source: Optional[str] = typer.Option(None, "--source", envvar=templates.SOURCE_ENV,
-                                         help="Folder or git URL prefix that holds the unidroid-template-* repos."),
+                                         help="Folder or git URL prefix that holds the template-* repos."),
 ) -> None:
     """Start a submission folder from the brain's template, then add your weights to weights/."""
     try:

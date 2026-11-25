@@ -24,7 +24,7 @@ def fake_source(tmp_path: Path) -> Path:
 def test_template_names_follow_the_scheme():
     for brain_id, t in templates.TEMPLATES.items():
         assert t.brain_id == brain_id
-        assert t.name.startswith("unidroid-template-") and "." not in t.name
+        assert t.name.startswith("template-") and "." not in t.name
 
 
 def test_init_copies_the_brain_template(tmp_path: Path):
@@ -32,7 +32,7 @@ def test_init_copies_the_brain_template(tmp_path: Path):
     result = CliRunner().invoke(app, ["submission", "init", "--brain", "pi0.5-v0", "--path", str(dest),
                                       "--source", str(fake_source(tmp_path))])
     assert result.exit_code == 0, result.output
-    assert (dest / "README.md").read_text(encoding="utf-8") == "unidroid-template-pi05"
+    assert (dest / "README.md").read_text(encoding="utf-8") == "template-pi05"
 
 
 def test_init_refuses_unknown_brain_and_existing_folder(tmp_path: Path):

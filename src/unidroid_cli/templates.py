@@ -25,16 +25,16 @@ class TemplateError(Exception):
 @dataclass(frozen=True)
 class Template:
     brain_id: str  # the brain id registered in the backend
-    name: str  # folder / repo name: unidroid-template-<short brain name>
+    name: str  # folder / repo name: template-<short brain name>
     tag: str  # pinned release
 
 
 TEMPLATES: dict[str, Template] = {
     t.brain_id: t
     for t in (
-        Template("pi0.5-v0", "unidroid-template-pi05", "main"),
-        Template("gr00t-n17-v0", "unidroid-template-groot17", "main"),
-        Template("flux3-action-v0", "unidroid-template-flux", "main"),
+        Template("pi0.5-v0", "template-pi05", "main"),
+        Template("gr00t-n17-v0", "template-groot17", "main"),
+        Template("flux3-action-v0", "template-flux", "main"),
     )
 }
 
