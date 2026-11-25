@@ -70,14 +70,24 @@ def challenge_show(challenge_id: str, as_json: bool = typer.Option(False, "--jso
     console.print(f"{fee_line}; podium split {c['podium_split']}")
     if c.get("test_mode"):
         console.print("  test mode     on; only whitelisted accounts can submit")
-    console.print(f"  task repo     {c.get('task_repo', '-')}")
-    console.print(f"  eval repo     {c.get('eval_repo', '-')}")
+    console.print(f"  task repo     {c.get('task_repo') or '-'}", markup=False)
+    console.print(f"  eval repo     {c.get('eval_repo') or '-'}", markup=False)
+    pins = c.get("pins") or {}
+    console.print(f"  task commit   {pins.get('task_commit') or 'not pinned'}")
+    console.print(f"  eval commit   {pins.get('eval_commit') or 'not pinned'}")
+    console.print(f"  brain-comm    {pins.get('brain_comm_repo') or '-'}@{pins.get('brain_comm_commit') or 'not pinned'}",
+                  markup=False)
+    console.print(f"  sandbox       {pins.get('sandbox_image') or 'not pinned'}", markup=False)
     console.print(f"  public eval   {eval_summary(c.get('public_eval'))}")
     console.print(f"  private eval  {eval_summary(c.get('private_eval'))}")
     console.print(f"  private sha   {c.get('private_eval_sha256', '-')}")
-    for b in c.get("benchmarks", []):
-        console.print(f"  benchmark     {b.get('visibility', '-')}: {b['id']} - {b['access']['rule']}",
-                      markup=False)
+    benches = c.get("benchmarks") or {}
+    for phase in ("public", "private"):
+        b = benches.get(phase)
+        if b:
+            vis_note = f" (now {b['visibility']})" if b.get("visibility") and b.get("visibility") != phase else ""
+            console.print(f"  benchmark     {phase}: {b['id']}{vis_note} - {b['access']['rule']}",
+                          markup=False)
 
 
 @app.command("leaderboard")

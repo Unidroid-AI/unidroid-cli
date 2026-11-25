@@ -163,9 +163,11 @@ def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
         "id": "pi05-s1", "name": "pi0.5 S1", "brain_id": "pi0.5-v0", "simulation": "isaacsim",
         "task_repo": "https://github.com/unidroid/franka-tabletop",
         "eval_repo": "https://github.com/unidroid/franka-eval",
+        "task_commit": "a" * 40, "eval_commit": "b" * 40, "brain_comm_commit": "c" * 40,
+        "sandbox_image": "ghcr.io/unidroid-ai/sandbox-isaaclab@sha256:" + "d" * 64,
         "public_eval": public_eval, "private_eval": "num_episodes: 50\nseeds: [5]\n",
         "fee_base_rao": 100_000_000, "status": "active",
-        "benchmarks": [{"benchmark_id": "libero-public"}, {"benchmark_id": "libero-hidden"}], **sched})
+        "public_benchmark_id": "libero-public", "private_benchmark_id": "libero-hidden", **sched})
     assert r.status_code == 200, r.text
     client.post("/v1/admin/benchmarks/libero-hidden/accept", headers=admin,
                 json={"visibility": "private", "challenge_id": "pi05-s1"})

@@ -140,9 +140,13 @@ def submission_eval(
     public_eval = ch.get("public_eval") or ""
     if not isinstance(public_eval, str) or not public_eval.strip():
         raise ApiError(400, f"{ch['id']} has no public evaluation to run locally")
-    public = [b for b in ch.get("benchmarks") or [] if b.get("visibility") == "public"]
+    pub_bench = (ch.get("benchmarks") or {}).get("public")
+    public = [pub_bench] if pub_bench and pub_bench.get("visibility") == "public" else []
     if not image:
-        raise ApiError(400, "pass --image; the challenge stores an eval repo, not a container image")
+        pinned = (ch.get("pins") or {}).get("sandbox_image")
+        hint = (f" (the challenge's pinned sandbox image is {pinned}, but it needs the task, eval and brain-comm "
+                "checkouts mounted as validators do, so pass an evaluator image that runs standalone)") if pinned else ""
+        raise ApiError(400, "pass --image with an evaluator container image" + hint)
     benches = {b["id"]: bench.download(client, b["id"],
                                                  config.bench_cache_dir()) for b in public}
     if path and not model_dir:

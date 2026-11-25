@@ -27,7 +27,9 @@ def test_submit_bundle_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.M
     r = client.post("/v1/admin/challenges", headers=admin, json={
         "id": "pi05-bundle", "name": "pi0.5 bundle", "brain_id": "pi0.5-v0", "simulation": "isaacsim",
         "task_repo": "https://github.com/unidroid/franka-tabletop",
-        "eval_repo": "https://github.com/unidroid/franka-eval", "public_eval": "num_episodes: 1\n",
+        "eval_repo": "https://github.com/unidroid/franka-eval", "task_commit": "a" * 40, "eval_commit": "b" * 40, "brain_comm_commit": "c" * 40,
+        "sandbox_image": "ghcr.io/unidroid-ai/sandbox-isaaclab@sha256:" + "d" * 64,
+        "public_eval": "num_episodes: 1\n",
         "private_eval": "num_episodes: 2\n", "fee_base_rao": 100_000_000, "status": "active", **sched})
     assert r.status_code == 200, r.text
 

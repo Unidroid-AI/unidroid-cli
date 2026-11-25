@@ -242,7 +242,7 @@ def test_destructive_commands_ask_first(requests_seen, args: list[str]):
 
 
 def test_eval_path_is_still_accepted_as_model_dir(requests_seen, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-    ch = {"id": "c1", "public_eval": "a: 1\n", "benchmarks": []}
+    ch = {"id": "c1", "public_eval": "a: 1\n", "benchmarks": {"public": None, "private": None}}
     monkeypatch.setattr(http.Api, "request", lambda self, method, path, **kw: ch)
     model = tmp_path / "m"
     model.mkdir()
