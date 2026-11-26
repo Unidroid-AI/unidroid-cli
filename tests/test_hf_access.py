@@ -89,7 +89,7 @@ def test_unreachable_hub_does_not_block(monkeypatch: pytest.MonkeyPatch):
 def test_submit_checks_the_token_before_hashing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.setattr(hfrepo, "local_token", lambda explicit=None: "tok")
 
-    def refuse(repo, token):
+    def refuse(repo, token, source=None):
         raise hfrepo.HfRepoError("this Hugging Face token cannot write to 'droidop'")
 
     def hashed(*args, **kwargs):

@@ -50,6 +50,15 @@ def local_token(explicit: str | None = None) -> str | None:
     return get_token()
 
 
+def token_source(explicit: str | None = None) -> str:
+    """Where ``local_token`` found the token, for error messages."""
+    import os
+
+    if explicit:
+        return "HF_TOKEN (environment)" if os.environ.get("HF_TOKEN") == explicit else "--hf-token"
+    return "your saved `hf auth login` session"
+
+
 def resolve(repo: str, revision: str, token: str | None) -> RepoSnapshot:
     """Resolve a branch/tag/sha to the exact commit and its file listing (no download)."""
     from huggingface_hub import HfApi
@@ -119,15 +128,22 @@ def _status(exc: Exception) -> int | None:
     return getattr(getattr(exc, "response", None), "status_code", None)
 
 
-def _cannot_write(repo: str, who: str | None = None) -> str:
+def _cannot_write(repo: str, who: str | None = None, source: str | None = None) -> str:
     owner = repo.split("/")[0]
-    as_who = f"The token belongs to {who!r}. " if who else ""
-    return (f"this Hugging Face token cannot write to {owner!r}. {as_who}Use a write token for {owner!r} "
-            f"(a fine-grained token needs repo.write on it), or create {repo} on huggingface.co first, "
-            f"or push the weights yourself and use --skip-upload")
+    where = f" (taken from {source})" if source else ""
+    as_who = f" The token{where} belongs to {who!r}." if who else ""
+    return (f"this Hugging Face token cannot write to {owner!r}.{as_who}\n"
+            f"Fix it with one of:\n"
+            f"  1. Pass a write token for {owner!r}:  --hf-token hf_xxx   (or export HF_TOKEN=hf_xxx).\n"
+            f"     Create it at https://huggingface.co/settings/tokens - a classic token needs the 'write' role; "
+            f"a fine-grained token needs repo.write on {owner!r}.\n"
+            f"     An explicit --hf-token / HF_TOKEN overrides the saved `hf auth login` token.\n"
+            f"  2. Create {repo} on huggingface.co first (with an account that can write to {owner!r}), "
+            f"then rerun with that account's token.\n"
+            f"  3. Push weights/ yourself and rerun with --skip-upload (add --revision <sha> if not on main).")
 
 
-def check_can_push(repo: str, token: str) -> None:
+def check_can_push(repo: str, token: str, source: str | None = None) -> None:
     """Fail before any hashing or fee when the token cannot write to the repo's namespace.
 
     Raises HfRepoError for a bad or read-only token, or for a namespace the token has no write access to.
@@ -151,7 +167,7 @@ def check_can_push(repo: str, token: str) -> None:
                 raise HfRepoError(f"you are a read-only member of {owner!r} on Hugging Face; ask for write access")
             break
     else:
-        raise HfRepoError(_cannot_write(repo, name))
+        raise HfRepoError(_cannot_write(repo, name, source))
     token_info = (who.get("auth") or {}).get("accessToken") or {}
     fine = token_info.get("fineGrained") or {}
     if token_info.get("role") == "fineGrained" and not any(
@@ -160,7 +176,7 @@ def check_can_push(repo: str, token: str) -> None:
         scoped = [s for s in fine.get("scoped") or []
                   if (s.get("entity") or {}).get("name") in (owner, repo)]
         if not any("repo.write" in (s.get("permissions") or []) for s in scoped):
-            raise HfRepoError(_cannot_write(repo, name))
+            raise HfRepoError(_cannot_write(repo, name, source))
 
 
 def push_weights(repo: str, files: dict[str, object], token: str, *, private: bool = True,

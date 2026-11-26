@@ -36,7 +36,7 @@ def test_declined_terms_push_nothing(monkeypatch: pytest.MonkeyPatch, tmp_path: 
     stub = SimpleNamespace(config={}, local={}, bundle=[], agent_text="")
     monkeypatch.setattr(submission, "_refresh_hashes", lambda path, write: stub)
     monkeypatch.setattr(hfrepo, "local_token", lambda explicit=None: "hf_token")
-    monkeypatch.setattr(hfrepo, "check_can_push", lambda repo, token: None)  # whoami only; no push, no listing
+    monkeypatch.setattr(hfrepo, "check_can_push", lambda repo, token, source=None: None)  # whoami only; no push, no listing
 
     def declined(client, ch, yes):
         raise typer.Exit(1)

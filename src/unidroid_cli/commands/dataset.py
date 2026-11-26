@@ -242,7 +242,7 @@ def dataset_upload(
     hf_repo: Optional[str] = typer.Option(
         None, "--hf-repo", help="Hugging Face dataset repo (<org>/<name>) to push a free sample preview"),
     hf_token: Optional[str] = typer.Option(
-        None, "--hf-token", envvar="HF_TOKEN",
+        None, "--hf-token", "--hf_token", envvar="HF_TOKEN",
         help="Hugging Face write token (defaults to HF_TOKEN or `hf auth login`; never sent to Unidroid)"),
     sample_episodes: int = typer.Option(
         1, "--sample-episodes", "-n", min=1,

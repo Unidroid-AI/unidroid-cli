@@ -156,8 +156,9 @@ def submission_submit(
     write_hashes: bool = typer.Option(False, "--write-hashes",
                                       help="Update agent.yaml's weights hashes without asking."),
     public_repo: bool = typer.Option(False, "--public-repo", help="Create --hf-repo as public (default private)."),
-    hf_token: Optional[str] = typer.Option(None, "--hf-token", envvar="HF_TOKEN",
-                                           help="Hugging Face write token (defaults to `hf auth login`). Needed unless "
+    hf_token: Optional[str] = typer.Option(None, "--hf-token", "--hf_token", envvar="HF_TOKEN",
+                                           help="Hugging Face write token for the --hf-repo owner (defaults to "
+                                                "HF_TOKEN, then `hf auth login`). Needed unless "
                                                 "--skip-upload. Stays on this machine."),
     wallet_name: str = typer.Option("miner", "--wallet", help="Bittensor wallet name."),
     wallet_hotkey: str = typer.Option("default", "--hotkey", help="Hotkey name in that wallet."),
@@ -247,9 +248,9 @@ def _announce_deletes(paths: list[str]) -> None:
         console.print(f"  ... and {len(paths) - 20} more")
 
 
-def _check_push_access(hf_repo: str, token: str) -> None:
+def _check_push_access(hf_repo: str, token: str, source: str | None = None) -> None:
     try:
-        hfrepo.check_can_push(hf_repo, token)
+        hfrepo.check_can_push(hf_repo, token, source)
     except hfrepo.HfRepoError as exc:
         raise ApiError(403, str(exc)) from None
 
@@ -263,7 +264,7 @@ def _submit_bundle(client: Api, ch: dict, path: Path, hf_repo: str, revision: st
         if not token:
             raise ApiError(401, "a Hugging Face write token is needed to push weights/: pass --hf-token, set "
                                 "HF_TOKEN or run `hf auth login` (or push yourself and use --skip-upload)")
-        _check_push_access(hf_repo, token)
+        _check_push_access(hf_repo, token, hfrepo.token_source(hf_token))
     report_ = _refresh_hashes(path, write_hashes)
     declared = agent.declared_weights(report_.config)
     _terms_and_fee(client, ch, yes)
@@ -272,8 +273,8 @@ def _submit_bundle(client: Api, ch: dict, path: Path, hf_repo: str, revision: st
         snap = hfrepo.resolve(hf_repo, revision, token)
     else:
         if not token:
-            raise ApiError(401, "a Hugging Face write token is needed to push weights/: set HF_TOKEN or "
-                                "run `hf auth login` (or push yourself and use --skip-upload)")
+            raise ApiError(401, "a Hugging Face write token is needed to push weights/: pass --hf-token, set "
+                                "HF_TOKEN or run `hf auth login` (or push yourself and use --skip-upload)")
         try:
             current = hfrepo.resolve(hf_repo, "main", token)
         except hfrepo.HfRepoError:
