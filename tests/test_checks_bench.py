@@ -97,3 +97,47 @@ def test_validator_unpack_rejects_symlink_and_compressed_entries(tmp_path: Path)
     zpath2.write_bytes(buf2.getvalue())
     problems2 = _unpack(zpath2, tmp_path / "out2", [("brain/link.py", "0" * 64, 9)])
     assert any("symlink" in p for p in problems2)
+
+
+def test_bench_download_unwraps_single_top_level_folder_and_deletes_archive(tmp_path: Path, monkeypatch):
+    import hashlib
+    import io
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("go2/manifest.yaml", "id: go2-v0\nname: Go2\ncategory: navigation\nformat: envhub\ndescription: d\n")
+        zf.writestr("go2/benchmark.yaml", "version: 1\ntasks: []\n")
+    blob = buf.getvalue()
+    digest = hashlib.sha256(blob).hexdigest()
+    calls = {"get": 0, "fetch": 0}
+
+    class FakeApi:
+        def get(self, path: str) -> dict:
+            calls["get"] += 1
+            return {
+                "benchmark_id": "go2",
+                "sha256": digest,
+                "size_bytes": len(blob),
+                "url": "https://files.test/go2.zip",
+                "source": "envhub",
+                "visibility": "public",
+            }
+
+    def fake_fetch(_refresh, _info, dest: Path, progress=None):
+        calls["fetch"] += 1
+        dest.write_bytes(blob)
+
+    monkeypatch.setattr(bench.fetch, "fetch", fake_fetch)
+    cache_root = tmp_path / "bench-cache"
+    out = bench.download(FakeApi(), "go2", cache_root)
+    assert out == cache_root / "go2" / "bundle"
+    assert (out / "manifest.yaml").is_file()
+    assert (out / "benchmark.yaml").is_file()
+    assert not (cache_root / "go2" / "bundle.zip").exists()
+    meta = json.loads((cache_root / "go2" / "meta.json").read_text(encoding="utf-8"))
+    assert meta["visibility"] == "public" and meta["sha256"] == digest
+
+    # Second call hits cache without fetching again
+    out2 = bench.download(FakeApi(), "go2", cache_root)
+    assert out2 == out and calls["fetch"] == 1
+

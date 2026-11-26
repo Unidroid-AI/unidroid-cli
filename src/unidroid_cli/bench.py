@@ -40,34 +40,58 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _unwrap_bundle_root(extracted: Path) -> Path:
+    """Return ``extracted`` when ``manifest.yaml`` is at its root, or its single top-level folder if wrapped."""
+    if (extracted / MANIFEST).is_file():
+        return extracted
+    children = [p for p in extracted.iterdir() if p.is_dir() and p.name != "__MACOSX"]
+    files = [p for p in extracted.iterdir() if p.is_file()]
+    if not files and len(children) == 1 and (children[0] / MANIFEST).is_file():
+        return children[0]
+    return extracted
+
+
 def download(api: Api, bench_id: str, cache_dir: Path, force: bool = False,
              progress: fetch.Progress | None = None) -> Path:
-    """Download and extract a bundle; returns the extracted directory.
+    """Download and extract a bundle; returns the extracted directory with ``manifest.yaml`` at its root.
 
     The file comes from a presigned URL with parallel, resumable range requests (see ``fetch``)."""
     path = f"/v1/benchmarks/{bench_id}/download"
     info = api.get(path)
     target = cache_dir / bench_id
+    bundle_dir = target / "bundle"
     meta_path = target / "meta.json"
     if not force and meta_path.is_file():
-        meta = json.loads(meta_path.read_text(encoding="utf-8"))
-        if meta.get("sha256") == info["sha256"] and (target / "bundle").is_dir():
-            return target / "bundle"
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            meta = {}
+        if meta.get("sha256") == info["sha256"] and bundle_dir.is_dir():
+            return _unwrap_bundle_root(bundle_dir)
     target.mkdir(parents=True, exist_ok=True)
     archive = target / "bundle.zip"
+    scratch = target / ".unpack"
+    shutil.rmtree(scratch, ignore_errors=True)
     try:
         fetch.fetch(lambda: api.get(path), info, archive, progress=progress)
     except fetch.FetchError as exc:
         raise BenchError(str(exc)) from None
-    shutil.rmtree(target / "bundle", ignore_errors=True)
     try:
-        safe_extract(archive, target / "bundle")
+        safe_extract(archive, scratch)
+        root = _unwrap_bundle_root(scratch)
+        shutil.rmtree(bundle_dir, ignore_errors=True)
+        shutil.move(str(root), str(bundle_dir))
     except UnsafeArchive as exc:
         raise BenchError(str(exc)) from None
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+        archive.unlink(missing_ok=True)
     meta = {k: info[k] for k in ("benchmark_id", "sha256", "size_bytes")}
     meta["source"] = info.get("source", "hosted")
+    if info.get("visibility"):
+        meta["visibility"] = info["visibility"]
     meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
-    return target / "bundle"
+    return bundle_dir
 
 
 def read_manifest(folder: Path) -> dict:
