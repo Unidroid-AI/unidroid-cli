@@ -155,8 +155,9 @@ udcli dataset reject franka-pick-place-v1 --reason "..."
 udcli dataset archive franka-pick-place-v1     # off sale; buyers keep access
 ```
 
-When `--hf-repo` is given, `udcli` extracts `N` episodes (`--sample-episodes N`, plus optional `--sample-frames`
-to slice each episode), rewrites LeRobot `meta/` counts so the sample loads directly, generates a Dataset Card
+When `--hf-repo` is given, `udcli` extracts `N` randomly picked episodes (`--sample-episodes N`, plus optional
+`--sample-frames` to slice each episode). The picked episode numbers are printed with a seed; pass it as
+`--sample-seed` to repeat the same sample. The episodes keep their original numbers. It rewrites LeRobot `meta/` counts so the sample loads directly, generates a Dataset Card
 `README.md`, and pushes the free sample to Hugging Face using your local token (`--hf-token`, `HF_TOKEN`, or
 `hf auth login`; never sent to Unidroid). The sample is public, so the files are listed and you confirm before
 they are pushed (`--yes` or `--confirm-rights` skips it), and a paid dataset whose sample would hold every episode

@@ -318,7 +318,7 @@ def test_upload_with_hf_n_episode_sample_and_media(backend, tmp_path: Path, monk
         "--price", "1.5",
         "--hf-repo", "https://huggingface.co/datasets/unidroid/franka-cube-sample",
         "--hf-token", "hf_write_ok",
-        "--sample-episodes", "2",
+        "--sample-episodes", "2", "--sample-seed", "3",
         "--thumbnail", str(thumb),
         "--video", str(clip),
         "--confirm-rights",
@@ -327,21 +327,21 @@ def test_upload_with_hf_n_episode_sample_and_media(backend, tmp_path: Path, monk
     assert "Attached thumbnail" in out.output and "Attached preview clip" in out.output
     assert "franka-cube: approved" in out.output
 
-    # Check what was pushed to Hugging Face: exactly 2 episodes (0 and 1), rewritten meta, and Dataset Card.
+    # Check what was pushed to Hugging Face: exactly the 2 randomly picked episodes, rewritten meta, Dataset Card.
+    from unidroid_cli.dataset_sample import pick_episodes
+    picked, _ = pick_episodes(list(range(5)), 2, seed=3)
+    assert "Randomly picked episodes: " + ", ".join(map(str, picked)) + " (repeat with --sample-seed 3)" in out.output
     assert pushed["repo"] == "unidroid/franka-cube-sample" and pushed["private"] is False
     hf_paths = set(pushed["files"])
-    assert "data/chunk-000/episode_000000.jsonl" in hf_paths
-    assert "data/chunk-000/episode_000001.jsonl" in hf_paths
-    assert "data/chunk-000/episode_000002.jsonl" not in hf_paths
-    assert "videos/chunk-000/observation.images.top/episode_000000.mp4" in hf_paths
-    assert "videos/chunk-000/observation.images.top/episode_000001.mp4" in hf_paths
-    assert "videos/chunk-000/observation.images.top/episode_000002.mp4" not in hf_paths
+    for i in range(5):
+        assert (f"data/chunk-000/episode_{i:06d}.jsonl" in hf_paths) == (i in picked)
+        assert (f"videos/chunk-000/observation.images.top/episode_{i:06d}.mp4" in hf_paths) == (i in picked)
     assert "README.md" in hf_paths and b"license: cc-by-4.0" in pushed["files"]["README.md"]
     sample_info = json.loads(pushed["files"]["meta/info.json"])
     assert sample_info["total_episodes"] == 2 and sample_info["total_frames"] == 200
-    assert sample_info["splits"] == {"train": "0:2"}
+    assert ("splits" in sample_info) == (picked == [0, 1])
     ep_rows = [json.loads(line) for line in pushed["files"]["meta/episodes.jsonl"].decode().splitlines() if line]
-    assert [r["episode_index"] for r in ep_rows] == [0, 1]
+    assert [r["episode_index"] for r in ep_rows] == picked
 
     # Check catalog view & `udcli dataset info` output.
     shown = client.get("/v1/datasets/franka-cube").json()
@@ -389,12 +389,25 @@ def test_sample_builder_frame_slicing(tmp_path: Path):
         )
 
     sample = dataset_sample.build_sample(
-        src, tmp_path / "out", sample_episodes=2, sample_frames=15,
+        src, tmp_path / "out", sample_episodes=2, sample_frames=15, seed=1,
         dataset_id="traj-set", name="Traj Set", license_name="MIT",
     )
     assert sample.sampled_episodes == 2 and sample.sampled_frames == 30
-    lines_ep0 = sample.files["data/episode_000000.jsonl"].read_text().splitlines()
+    assert len(sample.episode_indices) == 2 and sample.seed == 1
+    lines_ep0 = sample.files[f"data/episode_{sample.episode_indices[0]:06d}.jsonl"].read_text().splitlines()
     assert len(lines_ep0) == 15
     patched_info = json.loads(sample.files["meta/info.json"].read_text())
     assert patched_info["total_episodes"] == 2 and patched_info["total_frames"] == 30
 
+
+
+def test_sample_episodes_are_picked_at_random_and_repeatable():
+    from unidroid_cli.dataset_sample import pick_episodes
+
+    keys = list(range(1000))
+    a, seed = pick_episodes(keys, 100)
+    assert len(a) == 100 and a == sorted(a) and len(set(a)) == 100
+    assert a != keys[:100]  # not simply the first 100 episodes
+    assert pick_episodes(keys, 100, seed) == (a, seed)  # the printed seed repeats the pick
+    assert pick_episodes(keys, 100, seed + 1)[0] != a
+    assert pick_episodes([4, 9], 5)[0] == [4, 9]  # asking for more than exist returns them all

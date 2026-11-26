@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import random
 import re
 import shutil
 import subprocess
@@ -53,6 +54,17 @@ class SampleSummary:
     total_episodes: int
     total_bytes: int
     sampled_frames: int | None = None
+    episode_indices: list[int] = field(default_factory=list)  # original indices of the sampled episodes, ascending
+    seed: int | None = None
+
+
+def pick_episodes(episode_keys: list[int], count: int, seed: int | None = None) -> tuple[list[int], int]:
+    """``count`` episodes chosen at random, in ascending order. Returns them with the seed that reproduces the
+    choice (random unless ``seed`` is given), so a preview is not just the first episodes recorded."""
+    if seed is None:
+        seed = random.SystemRandom().randrange(2**32)
+    chosen = random.Random(seed).sample(sorted(episode_keys), min(count, len(episode_keys)))
+    return sorted(chosen), seed
 
 
 def _read_json(path: Path) -> dict[str, Any]:
@@ -344,6 +356,7 @@ def build_sample(
     *,
     sample_episodes: int = 1,
     sample_frames: int | None = None,
+    seed: int | None = None,
     inspection: FolderInspection | None = None,
     dataset_id: str,
     name: str,
@@ -356,7 +369,11 @@ def build_sample(
     full_size_bytes: int | None = None,
     exclude: set[Path] | None = None,
 ) -> SampleSummary:
-    """Materialize an N-episode preview sample into ``out_dir`` ready to commit to Hugging Face."""
+    """Materialize an N-episode preview sample into ``out_dir`` ready to commit to Hugging Face.
+
+    The episodes are picked at random (``seed`` makes the pick repeatable). They keep their original episode
+    indices and file names, so the sample's ``meta/`` files list exactly those indices.
+    """
     if sample_episodes < 1:
         raise DatasetError("--sample-episodes must be at least 1")
     if sample_frames is not None and sample_frames < 1:
@@ -366,8 +383,7 @@ def build_sample(
     if not insp.episodes:
         raise DatasetError(f"{folder}: could not find any episodes to sample")
 
-    episode_keys = list(insp.episodes.keys())
-    chosen_keys = episode_keys[:sample_episodes]
+    chosen_keys, seed = pick_episodes(list(insp.episodes.keys()), sample_episodes, seed)
     chosen_set = set(chosen_keys)
 
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -423,7 +439,10 @@ def build_sample(
             if "total_videos" in patched and sampled_video_count:
                 patched["total_videos"] = sampled_video_count
             if isinstance(patched.get("splits"), dict):
-                patched["splits"] = {"train": f"0:{len(chosen_keys)}"}
+                if chosen_keys == list(range(len(chosen_keys))):
+                    patched["splits"] = {"train": f"0:{len(chosen_keys)}"}
+                else:  # a range cannot describe a random pick; the loader reads the episodes from meta/episodes.jsonl
+                    patched.pop("splits")
             dst.write_text(json.dumps(patched, indent=2) + "\n", encoding="utf-8")
             repo_files[rel] = dst
         else:
@@ -465,6 +484,8 @@ def build_sample(
         total_episodes=insp.total_episodes,
         total_bytes=total_bytes,
         sampled_frames=sampled_frames,
+        episode_indices=list(chosen_keys),
+        seed=seed,
     )
 
 

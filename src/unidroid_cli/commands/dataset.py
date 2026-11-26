@@ -246,7 +246,10 @@ def dataset_upload(
         help="Hugging Face write token (defaults to HF_TOKEN or `hf auth login`; never sent to Unidroid)"),
     sample_episodes: int = typer.Option(
         1, "--sample-episodes", "-n", min=1,
-        help="number of episodes (N) to upload to --hf-repo as a sample preview"),
+        help="number of episodes (N) to upload to --hf-repo as a sample preview, picked at random"),
+    sample_seed: Optional[int] = typer.Option(
+        None, "--sample-seed", min=0,
+        help="seed for the random episode pick, to repeat the same sample (default: a new random pick each run)"),
     sample_frames: Optional[int] = typer.Option(
         None, "--sample-frames", min=1,
         help="optional max frames per sampled episode (uploads a portion of each sampled episode)"),
@@ -335,6 +338,7 @@ def dataset_upload(
                 source, tmp_root / "sample",
                 sample_episodes=sample_episodes,
                 sample_frames=sample_frames,
+                seed=sample_seed,
                 inspection=insp,
                 dataset_id=dataset_id,
                 name=display_name,
@@ -357,6 +361,10 @@ def dataset_upload(
             console.print(
                 f"Sample for Hugging Face {normalized_hf} (public): {sample.sampled_episodes} of "
                 f"{sample.total_episodes} episodes, {len(sample.files)} files, {human_size(sample.total_bytes)}")
+            shown_eps = ", ".join(str(i) for i in sample.episode_indices[:20])
+            more_eps = f", ... +{len(sample.episode_indices) - 20}" if len(sample.episode_indices) > 20 else ""
+            console.print(f"Randomly picked episodes: {shown_eps}{more_eps} (repeat with --sample-seed {sample.seed})",
+                          markup=False, highlight=False)
             for rel in sorted(sample.files)[:15]:
                 console.print(f"  {rel}", markup=False, highlight=False)
             if len(sample.files) > 15:
