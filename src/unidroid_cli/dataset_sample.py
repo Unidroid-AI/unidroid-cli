@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .dataset import DatasetError, human_size, iter_dataset_files
+from .dataset import VIDEO_MAX_BYTES, DatasetError, human_size, iter_dataset_files
 
 # Matches episode_000000.parquet, videos/cam/episode_000000.mp4, ep_0.hdf5, demo-001/rgb.png, traj_12.npz, etc.
 _EPISODE_RE = re.compile(r"(?:^|/)(?:episode|ep|demo|traj|trajectory)[_-]?(\d+)(?=\.|/|$)", re.IGNORECASE)
@@ -729,6 +729,47 @@ def _probe_duration(video: Path) -> float | None:
         return None
 
 
+def _probe_height(video: Path) -> int | None:
+    if shutil.which("ffprobe") is None:
+        return None
+    try:
+        proc = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=height",
+             "-of", "default=noprint_wrappers=1:nokey=1", str(video)],
+            check=True, capture_output=True, text=True, timeout=15,
+        )
+        val = int(proc.stdout.strip().splitlines()[0])
+        return val if val > 0 else None
+    except (OSError, ValueError, IndexError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        return None
+
+
+# The preview is an intermediate: the server encodes the upload once more for the pages, so this pass keeps the
+# original resolution and stays close to lossless. A lossy first pass here would be compressed twice. The
+# later values are only for a clip that would not fit the upload limit.
+_PREVIEW_CRFS = (14, 20, 26)
+
+
+def _encode_preview_clip(inputs: list[str], filter_args: list[str], out: Path) -> str | None:
+    """Encode the preview at the source resolution. None on success, otherwise why it failed."""
+    error: str | None = None
+    for crf in _PREVIEW_CRFS:
+        cmd = ["ffmpeg", "-y", "-nostdin", "-hide_banner", "-loglevel", "error", *inputs, *filter_args,
+               "-c:v", "libx264", "-preset", "veryfast", "-crf", str(crf), "-pix_fmt", "yuv420p",
+               "-an", "-movflags", "+faststart", str(out)]
+        try:
+            subprocess.run(cmd, check=True, capture_output=True, timeout=300)
+        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+            out.unlink(missing_ok=True)
+            error = str(exc)
+            break
+        if out.is_file() and 0 < out.stat().st_size <= VIDEO_MAX_BYTES:
+            return None
+    if error is None and not (out.is_file() and out.stat().st_size > 0):
+        error = "ffmpeg produced no output"
+    return error
+
+
 def auto_extract_media(
     folder: Path,
     out_dir: Path,
@@ -795,7 +836,7 @@ def auto_extract_media(
         primary = first_ep_videos[0]
         if not has_ffmpeg:
             # If the raw first-episode video is already under 50 MB, upload it directly; server transcodes it.
-            if primary.stat().st_size <= 50 * 1024 * 1024:
+            if primary.stat().st_size <= VIDEO_MAX_BYTES:
                 video_out = primary
             else:
                 raise DatasetError(
@@ -806,35 +847,20 @@ def auto_extract_media(
             clip_dur = f"{max(1.0, min(clip_seconds, 30.0)):.2f}"
             candidate = out_dir / "preview.mp4"
             if len(first_ep_videos) >= 2:
-                # Try a 2-camera side-by-side 720p preview clip first (e.g. exterior + wrist view).
-                side_cmd = [
-                    "ffmpeg", "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
-                    "-t", clip_dur, "-i", str(first_ep_videos[0]),
-                    "-t", clip_dur, "-i", str(first_ep_videos[1]),
-                    "-filter_complex",
-                    "[0:v]scale=-2:480[v0];[1:v]scale=-2:480[v1];"
-                    "[v0][v1]hstack=inputs=2,scale=w='min(1280,iw)':h='min(720,ih)':force_original_aspect_ratio=decrease,"
-                    "scale=trunc(iw/2)*2:trunc(ih/2)*2[v]",
-                    "-map", "[v]", "-c:v", "libx264", "-preset", "veryfast", "-crf", "26",
-                    "-pix_fmt", "yuv420p", "-an", "-movflags", "+faststart", str(candidate),
-                ]
-                try:
-                    subprocess.run(side_cmd, check=True, capture_output=True, timeout=180)
-                except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
-                    candidate.unlink(missing_ok=True)
+                # Try a 2-camera side-by-side preview clip first (e.g. exterior + wrist view). The second
+                # view is scaled to the first one's height, so neither is shrunk below its own resolution.
+                height = (_probe_height(first_ep_videos[0]) or 720) // 2 * 2
+                _encode_preview_clip(
+                    ["-t", clip_dur, "-i", str(first_ep_videos[0]), "-t", clip_dur, "-i", str(first_ep_videos[1])],
+                    ["-filter_complex",
+                     f"[1:v]scale=-2:{height}:flags=lanczos[v1];[0:v][v1]hstack=inputs=2,"
+                     "crop=trunc(iw/2)*2:trunc(ih/2)*2[v]", "-map", "[v]"],
+                    candidate)
             if not candidate.is_file() or candidate.stat().st_size == 0:
-                single_cmd = [
-                    "ffmpeg", "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
-                    "-t", clip_dur, "-i", str(primary),
-                    "-vf", "scale=w='min(1280,iw)':h='min(720,ih)':force_original_aspect_ratio=decrease,"
-                           "scale=trunc(iw/2)*2:trunc(ih/2)*2",
-                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "26",
-                    "-pix_fmt", "yuv420p", "-an", "-movflags", "+faststart", str(candidate),
-                ]
-                try:
-                    subprocess.run(single_cmd, check=True, capture_output=True, timeout=180)
-                except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
-                    raise DatasetError(f"--auto-media failed to build preview clip: {exc}") from exc
+                error = _encode_preview_clip(
+                    ["-t", clip_dur, "-i", str(primary)], ["-vf", "crop=trunc(iw/2)*2:trunc(ih/2)*2"], candidate)
+                if error:
+                    raise DatasetError(f"--auto-media failed to build preview clip: {error}")
             video_out = candidate
 
     return cover_out, video_out

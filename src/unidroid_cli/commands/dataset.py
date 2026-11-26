@@ -256,7 +256,7 @@ def dataset_upload(
     thumbnail: Optional[Path] = typer.Option(
         None, "--thumbnail", help="cover image (PNG, JPEG or WebP, up to 5 MB)"),
     video: Optional[Path] = typer.Option(
-        None, "--video", help="short preview clip (MP4 or WebM, up to 50 MB)"),
+        None, "--video", help="short preview clip (MP4 or WebM, up to 200 MB)"),
     auto_media: bool = typer.Option(
         False, "--auto-media", help="extract missing thumbnail and/or preview clip automatically from the folder"),
     clip_seconds: float = typer.Option(
