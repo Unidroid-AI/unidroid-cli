@@ -236,7 +236,7 @@ def dataset_upload(
     robot: str = typer.Option("", "--robot"),
     robot_type: str = typer.Option("", "--robot-type"),
     modality: str = typer.Option("", "--modality"),
-    origin: str = typer.Option("real", "--origin", help="how the data was produced: real|synthetic|hybrid"),
+    origin: str = typer.Option("synthetic", "--origin", help="how the data was produced: synthetic|real|hybrid"),
     preview_url: Optional[str] = typer.Option(
         None, "--preview-url", help="existing Hugging Face dataset page (set automatically when --hf-repo is used)"),
     hf_repo: Optional[str] = typer.Option(
@@ -339,6 +339,9 @@ def dataset_upload(
                 sample_episodes=sample_episodes,
                 sample_frames=sample_frames,
                 seed=sample_seed,
+                hf_repo=normalized_hf,
+                origin=origin,
+                cover=cover_path,
                 inspection=insp,
                 dataset_id=dataset_id,
                 name=display_name,

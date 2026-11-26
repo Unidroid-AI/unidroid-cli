@@ -266,6 +266,96 @@ def _hf_license_slug(license_str: str) -> str:
     return slug if slug in _HF_KNOWN_LICENSES else "other"
 
 
+def _count(value: Any) -> str:
+    return f"{value:,}" if isinstance(value, int) and not isinstance(value, bool) else str(value)
+
+
+# Facts shown under a clear label; any other fact is listed under its own name.
+_FACT_LABELS = {
+    "frames": "Frames (full dataset)",
+    "fps": "Frame rate (fps)",
+    "cameras": "Camera views",
+}
+_ORIGIN_LABELS = {
+    "real": "Real-world (teleoperation)",
+    "synthetic": "Synthetic (simulation)",
+    "hybrid": "Hybrid (real and simulated)",
+}
+_ORIGIN_WORDS = {"real": "real-world", "synthetic": "synthetic", "hybrid": "hybrid"}
+# Columns every LeRobot dataset has; listed in one line instead of as table rows.
+_STANDARD_COLUMNS = ("timestamp", "frame_index", "episode_index", "index", "task_index")
+_MAX_FEATURE_ROWS = 30
+_MAX_EXAMPLE_TASKS = 8
+
+
+def _read_jsonl(path: Path, limit: int | None = None) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    try:
+        with path.open("r", encoding="utf-8") as fh:
+            for raw in fh:
+                try:
+                    obj = json.loads(raw)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(obj, dict):
+                    rows.append(obj)
+                    if limit is not None and len(rows) >= limit:
+                        break
+    except (OSError, UnicodeDecodeError):
+        pass
+    return rows
+
+
+def example_tasks(folder: Path, episodes: set[int], info_json: dict[str, Any],
+                  limit: int = _MAX_EXAMPLE_TASKS) -> tuple[list[str], int | None]:
+    """Instructions of the sampled episodes (LeRobot ``meta/episodes.jsonl``), and how many tasks the dataset has."""
+    seen: list[str] = []
+
+    def add(text: Any) -> None:
+        text = " ".join(str(text).split())
+        if text and text not in seen and len(seen) < limit:
+            seen.append(text if len(text) <= 160 else text[:157].rstrip() + "...")
+
+    for row in sorted(_read_jsonl(folder / "meta" / "episodes.jsonl"), key=lambda r: r.get("episode_index", 0)):
+        if row.get("episode_index") in episodes:
+            for task in row.get("tasks") or ([row["task"]] if "task" in row else []):
+                add(task)
+    declared = info_json.get("total_tasks")
+    total = declared if isinstance(declared, int) and declared > 0 else None
+    if not seen or total is None:
+        task_rows = _read_jsonl(folder / "meta" / "tasks.jsonl")
+        if not seen:
+            for row in task_rows:
+                add(row.get("task", ""))
+        if total is None and task_rows:
+            total = len(task_rows)
+    return seen, total
+
+
+def _feature_rows(features: Any) -> tuple[list[tuple[str, str, str]], bool]:
+    """(name, type, shape) rows for the table, and whether the standard index columns were left out."""
+    rows: list[tuple[str, str, str]] = []
+    skipped = False
+    if not isinstance(features, dict):
+        return rows, skipped
+    for key, spec in features.items():
+        if key in _STANDARD_COLUMNS:
+            skipped = True
+            continue
+        if not isinstance(spec, dict):
+            continue
+        shape = spec.get("shape")
+        shown = " × ".join(str(n) for n in shape) if isinstance(shape, (list, tuple)) and shape else "-"
+        rows.append((str(key), str(spec.get("dtype", "-")), shown))
+    return rows[:_MAX_FEATURE_ROWS], skipped
+
+
+def _loader_import(version: str) -> str:
+    # LeRobot moved the module in its v3 dataset format.
+    return ("lerobot.datasets.lerobot_dataset" if version.lstrip("v").startswith(("3", "4"))
+            else "lerobot.common.datasets.lerobot_dataset")
+
+
 def render_sample_readme(
     *,
     dataset_id: str,
@@ -280,11 +370,23 @@ def render_sample_readme(
     sample_frames: int | None,
     full_size_bytes: int | None,
     info: dict[str, Any],
+    hf_repo: str = "",
+    episode_indices: list[int] | None = None,
+    sampled_total_frames: int | None = None,
+    lerobot: bool = False,
+    codebase_version: str = "",
+    origin: str = "",
+    features: dict[str, Any] | None = None,
+    tasks: list[str] | None = None,
+    total_tasks: int | None = None,
+    cover_path: str = "",
 ) -> str:
-    """Build a Hugging Face Dataset Card (YAML frontmatter + markdown overview) for the sample repository."""
+    """Build the Hugging Face Dataset Card (YAML frontmatter + Markdown) for the sample repository."""
     hf_license = _hf_license_slug(license_name)
     tags = ["unidroid", "robotics"]
-    for extra in (robot, robot_type, modality):
+    if lerobot:
+        tags.append("LeRobot")
+    for extra in (robot, robot_type, modality, _ORIGIN_WORDS.get(origin, "")):
         cleaned = re.sub(r"[^a-z0-9-]+", "-", extra.lower()).strip("-")
         if cleaned and cleaned not in tags:
             tags.append(cleaned)
@@ -292,6 +394,7 @@ def render_sample_readme(
         "---",
         f"license: {hf_license}",
         *([] if hf_license != "other" else [f"license_name: {json.dumps(license_name)}"]),
+        f"pretty_name: {json.dumps(name + ' (Preview Sample)')}",
         "task_categories:",
         "  - robotics",
         "tags:",
@@ -299,52 +402,156 @@ def render_sample_readme(
         "---",
         "",
     ]
-    slice_note = f" (first {sample_frames} frames per episode)" if sample_frames else ""
-    total_note = f" of **{total_episodes}** total episodes" if total_episodes > sampled_episodes else ""
-    size_note = f" ({human_size(full_size_bytes)} full archive)" if full_size_bytes else ""
+
+    listing = f"https://unidroid.ai/datasets/{dataset_id}"
+    plural = "s" if sampled_episodes != 1 else ""
+    partial = total_episodes > sampled_episodes
+    of_total = f", out of **{_count(total_episodes)}** in the full dataset" if partial else ""
+    size_note = f" ({human_size(full_size_bytes)})" if full_size_bytes else ""
+    robot_desc = " · ".join(x for x in (robot, robot_type) if x)
 
     lines = [
         *frontmatter,
-        f"# {name} (Preview Sample)",
+        f"# {name}",
         "",
-        f"> **Free preview sample** containing **{sampled_episodes}** episode{'s' if sampled_episodes != 1 else ''}"
-        f"{slice_note}{total_note}{size_note} from the **`{dataset_id}`** dataset on [Unidroid](https://unidroid.ai/datasets/{dataset_id}).",
+        f"> **Free preview sample.** This repository holds **{_count(sampled_episodes)}** episode{plural}"
+        f"{of_total}, selected uniformly at random. The complete dataset{size_note} is available on "
+        f"[Unidroid]({listing}).",
         "",
     ]
-    if description.strip():
-        lines += [description.strip(), ""]
+    if cover_path:
+        lines += [f"![{name}]({cover_path})", ""]
 
-    facts: list[tuple[str, str]] = [
-        ("Dataset ID", f"`{dataset_id}`"),
-        ("Sample episodes", f"{sampled_episodes}" + (f" / {total_episodes}" if total_episodes else "")),
-        ("License", license_name),
-    ]
-    robot_desc = " · ".join(x for x in (robot, robot_type) if x)
+    overview = description.strip()
+    if not overview and (origin in _ORIGIN_WORDS or modality or robot_desc):
+        kind = _ORIGIN_WORDS.get(origin, "")
+        sentence = f"**{name}** is a {kind + ' ' if kind else ''}robot-learning dataset"
+        if modality:
+            sentence += f" ({modality})"
+        if robot:
+            sentence += f" for the {robot} robot" + (f" ({robot_type})" if robot_type else "")
+        elif robot_type:
+            sentence += f" for the {robot_type} robot"
+        extras = []
+        if isinstance(info.get("episodes"), int):
+            extras.append(f"{_count(info['episodes'])} episodes")
+        if info.get("fps"):
+            extras.append(f"{info['fps']} fps")
+        if info.get("cameras"):
+            extras.append(f"{info['cameras']} camera view{'' if info['cameras'] == 1 else 's'}")
+        overview = sentence + (f", with {', '.join(extras)}" if extras else "") + "."
+    if overview:
+        lines += ["## Overview", "", overview, ""]
+
+    facts: list[tuple[str, str]] = [("Dataset ID", f"`{dataset_id}`")]
+    if origin in _ORIGIN_LABELS:
+        facts.append(("Data origin", _ORIGIN_LABELS[origin]))
     if robot_desc:
         facts.append(("Robot", robot_desc))
     if modality:
         facts.append(("Modality", modality))
-    for k, v in info.items():
-        if k in ("sample_episodes", "sample_frames"):
+    facts.append(("Episodes in this sample", _count(sampled_episodes)
+                  + (f" of {_count(total_episodes)}" if partial else "")))
+    if sampled_total_frames is not None:
+        facts.append(("Frames in this sample", _count(sampled_total_frames)))
+    for key, value in info.items():
+        if key in ("sample_episodes", "sample_frames", "episodes"):  # the sample row already shows the episodes
             continue
-        facts.append((k.replace("_", " ").title(), json.dumps(v) if isinstance(v, (dict, list)) else str(v)))
-
+        shown = json.dumps(value) if isinstance(value, (dict, list)) else _count(value)
+        facts.append((_FACT_LABELS.get(key, key.replace("_", " ").capitalize()), shown))
+    if total_tasks:
+        facts.append(("Distinct tasks", _count(total_tasks)))
+    facts.append(("License", license_name))
     lines += [
         "## Dataset Summary",
         "",
-        "| Field | Value |",
+        "| Property | Value |",
         "| --- | --- |",
         *[f"| {k} | {v} |" for k, v in facts],
         "",
-        "## Full Dataset Access",
+    ]
+
+    rows, skipped_standard = _feature_rows(features)
+    if rows:
+        lines += [
+            "## Features",
+            "",
+            "| Feature | Type | Shape |",
+            "| --- | --- | --- |",
+            *[f"| `{k}` | {t} | {s} |" for k, t, s in rows],
+            "",
+        ]
+        if skipped_standard:
+            lines += ["Every frame also carries the standard `timestamp`, `frame_index`, `episode_index`, `index` and "
+                      "`task_index` columns.", ""]
+
+    if tasks:
+        shown_tasks = f"{len(tasks)} of {_count(total_tasks)}" if total_tasks and total_tasks > len(tasks) else ""
+        lines += [
+            "## Example Instructions",
+            "",
+            f"Task descriptions from this sample{f' ({shown_tasks})' if shown_tasks else ''}:",
+            "",
+            *[f"- {t}" for t in tasks],
+            "",
+        ]
+
+    lines += [
+        "## About This Sample",
         "",
-        "Use `udcli` (`pip install unidroid-cli`) to inspect, purchase, and download the complete dataset archive:",
+        "- The episodes were drawn uniformly at random from the full dataset, not taken from the start of the "
+        "recording.",
+        "- Episodes keep their original numbering and file names"
+        + ("; the metadata files list only the episodes included here." if lerobot else "."),
+        *([f"- Each episode is cut to its first {_count(sample_frames)} frames."] if sample_frames else []),
+        *([f"- Included episode indices: {', '.join(map(str, episode_indices))}."]
+          if episode_indices and len(episode_indices) <= 25 else []),
+        "- Use it to evaluate the format, schema and data quality before purchasing the full dataset.",
+        "",
+    ]
+
+    if hf_repo:
+        lines += ["## Using the Sample", ""]
+        if lerobot:
+            lines += [
+                "The data follows the [LeRobot dataset format](https://github.com/huggingface/lerobot):",
+                "",
+                "```python",
+                f"from {_loader_import(codebase_version)} import LeRobotDataset",
+                "",
+                f'dataset = LeRobotDataset("{hf_repo}")',
+                "print(dataset.num_episodes, dataset.num_frames)",
+                "sample = dataset[0]  # a dict of tensors: observations, action, ...",
+                "```",
+                "",
+                "To download the raw files instead:",
+                "",
+            ]
+        else:
+            lines += ["Download the files with `huggingface_hub`:", ""]
+        lines += [
+            "```python",
+            "from huggingface_hub import snapshot_download",
+            "",
+            f'path = snapshot_download("{hf_repo}", repo_type="dataset")',
+            "```",
+            "",
+        ]
+
+    lines += [
+        "## Full Dataset",
+        "",
+        f"The complete dataset is on [Unidroid]({listing}). To get it with the command line tool "
+        "(`pip install unidroid-cli`):",
         "",
         "```bash",
-        f"udcli dataset info {dataset_id}",
         f"udcli dataset buy {dataset_id}",
         f"udcli dataset download {dataset_id} --extract",
         "```",
+        "",
+        "## License",
+        "",
+        f"This sample is provided under **{license_name}**. The same license applies to the full dataset.",
         "",
     ]
     return "\n".join(lines)
@@ -357,6 +564,9 @@ def build_sample(
     sample_episodes: int = 1,
     sample_frames: int | None = None,
     seed: int | None = None,
+    hf_repo: str = "",
+    origin: str = "",
+    cover: Path | None = None,
     inspection: FolderInspection | None = None,
     dataset_id: str,
     name: str,
@@ -457,6 +667,11 @@ def build_sample(
             (out_dir / "meta" / "info.json").write_text(json.dumps(patched, indent=2) + "\n", encoding="utf-8")
 
     # 3. Always include a clear Hugging Face Dataset Card README.md.
+    cover_rel = ""
+    if cover is not None and cover.is_file():
+        cover_rel = f"assets/cover{cover.suffix.lower()}"
+        repo_files[cover_rel] = cover
+    tasks, total_tasks = example_tasks(folder, chosen_set, insp.info_json)
     readme = out_dir / "README.md"
     readme.write_text(
         render_sample_readme(
@@ -472,6 +687,16 @@ def build_sample(
             sample_frames=sample_frames,
             full_size_bytes=full_size_bytes,
             info=info or insp.auto_info,
+            hf_repo=hf_repo,
+            episode_indices=chosen_keys,
+            sampled_total_frames=sampled_frames,
+            lerobot="codebase_version" in insp.info_json,
+            codebase_version=str(insp.info_json.get("codebase_version", "")),
+            origin=origin,
+            features=insp.info_json.get("features"),
+            tasks=tasks,
+            total_tasks=total_tasks,
+            cover_path=cover_rel,
         ),
         encoding="utf-8",
     )

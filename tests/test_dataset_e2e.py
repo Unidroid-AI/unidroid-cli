@@ -337,6 +337,12 @@ def test_upload_with_hf_n_episode_sample_and_media(backend, tmp_path: Path, monk
         assert (f"data/chunk-000/episode_{i:06d}.jsonl" in hf_paths) == (i in picked)
         assert (f"videos/chunk-000/observation.images.top/episode_{i:06d}.mp4" in hf_paths) == (i in picked)
     assert "README.md" in hf_paths and b"license: cc-by-4.0" in pushed["files"]["README.md"]
+    card = pushed["files"]["README.md"].decode()
+    assert "selected uniformly at random" in card and "Synthetic (simulation)" in card  # the default origin
+    assert "| `observation.images.top` | video | 480 × 640 × 3 |" in card and "| `action` | float32 | 7 |" in card
+    assert "## Example Instructions" in card and "- pick up the red cube" in card
+    assert "![franka-cube](assets/cover.png)" in card and "assets/cover.png" in pushed["files"]
+    assert 'LeRobotDataset("unidroid/franka-cube-sample")' in card
     sample_info = json.loads(pushed["files"]["meta/info.json"])
     assert sample_info["total_episodes"] == 2 and sample_info["total_frames"] == 200
     assert ("splits" in sample_info) == (picked == [0, 1])
