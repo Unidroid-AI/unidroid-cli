@@ -10,10 +10,11 @@ from pathlib import Path
 from typing import Optional
 
 import typer
-from rich.table import Table
 
 from .. import agent, checks, config, hfrepo, protocol, templates, uploads, wallet
-from .._common import api, console, emit_json, group, hash_progress, local_time, pick_challenge, report, tao
+from .._common import (
+    Table, api, console, emit_json, group, hash_progress, local_time, pick_challenge, report, tao,
+)
 from ..http import Api, ApiError
 
 app = group("Your entries, in order: hash, push, check, submit, then list and show.")
@@ -93,6 +94,7 @@ def submission_push(
     token = hfrepo.local_token(hf_token)
     if not token:
         raise ApiError(401, "pass --hf-token, set HF_TOKEN or run `hf auth login`")
+    _check_push_access(hf_repo, token)
     sha = hfrepo.push_weights(hf_repo, {p: path / agent.WEIGHTS_DIR / p for p in local}, token,
                               private=not public_repo)
     console.print(f"[green]Pushed[/green] {len(local)} files to {hf_repo} at commit {sha}.")
@@ -154,6 +156,9 @@ def submission_submit(
     write_hashes: bool = typer.Option(False, "--write-hashes",
                                       help="Update agent.yaml's weights hashes without asking."),
     public_repo: bool = typer.Option(False, "--public-repo", help="Create --hf-repo as public (default private)."),
+    hf_token: Optional[str] = typer.Option(None, "--hf-token", envvar="HF_TOKEN",
+                                           help="Hugging Face write token (defaults to `hf auth login`). Needed unless "
+                                                "--skip-upload. Stays on this machine."),
     wallet_name: str = typer.Option("miner", "--wallet", help="Bittensor wallet name."),
     wallet_hotkey: str = typer.Option("default", "--hotkey", help="Hotkey name in that wallet."),
     wallet_path: Optional[str] = typer.Option(None, "--wallet-path"),
@@ -162,7 +167,9 @@ def submission_submit(
     """Submit a brain-comm folder: hash weights/ into agent.yaml, push weights/ to --hf-repo, pin the
     commit, check it against agent.yaml, then upload the rest as a deterministic ZIP.
 
-    Pushing uses `hf auth login` / HF_TOKEN locally (never sent). Validators use the token from `udcli auth hf set`.
+    Pushing needs a Hugging Face WRITE token (--hf-token, HF_TOKEN or `hf auth login`; never sent to Unidroid).
+    With --skip-upload nothing is pushed, so read access to --hf-repo is enough. Validators use the separate
+    read-only token from `udcli auth hf set`.
     """
     if revision != "main" and not skip_upload:
         raise ApiError(400, f"--revision {revision} is only used with --skip-upload; without it, weights/ is "
@@ -172,7 +179,7 @@ def submission_submit(
     client = api()
     ch = _open_challenge(client, challenge)
     _submit_bundle(client, ch, path, hf_repo, revision, skip_upload=skip_upload,
-                   write_hashes=write_hashes, private=not public_repo, signer=signer, yes=yes)
+                   write_hashes=write_hashes, private=not public_repo, signer=signer, yes=yes, hf_token=hf_token)
 
 
 def _uploads_dir() -> Path:
@@ -240,11 +247,25 @@ def _announce_deletes(paths: list[str]) -> None:
         console.print(f"  ... and {len(paths) - 20} more")
 
 
+def _check_push_access(hf_repo: str, token: str) -> None:
+    try:
+        hfrepo.check_can_push(hf_repo, token)
+    except hfrepo.HfRepoError as exc:
+        raise ApiError(403, str(exc)) from None
+
+
 def _submit_bundle(client: Api, ch: dict, path: Path, hf_repo: str, revision: str, *, skip_upload: bool,
-                   write_hashes: bool, private: bool, signer: wallet.Signer, yes: bool) -> None:
+                   write_hashes: bool, private: bool, signer: wallet.Signer, yes: bool,
+                   hf_token: str | None = None) -> None:
+    token = hfrepo.local_token(hf_token)
+    if not skip_upload:
+        # Before hashing 12 GB or showing the fee: a token that cannot push would fail much later.
+        if not token:
+            raise ApiError(401, "a Hugging Face write token is needed to push weights/: pass --hf-token, set "
+                                "HF_TOKEN or run `hf auth login` (or push yourself and use --skip-upload)")
+        _check_push_access(hf_repo, token)
     report_ = _refresh_hashes(path, write_hashes)
     declared = agent.declared_weights(report_.config)
-    token = hfrepo.local_token()
     _terms_and_fee(client, ch, yes)
 
     if skip_upload:

@@ -22,10 +22,9 @@ from rich.progress import (
     TimeRemainingColumn,
     TransferSpeedColumn,
 )
-from rich.table import Table
 
 from .. import dataset, dataset_sample, hfrepo
-from .._common import YES, api, confirm, console, emit_json, err, group, local_time, tao
+from .._common import YES, Table, api, confirm, console, emit_json, err, group, local_time, tao
 from ..dataset import DatasetError, human_size, tao_to_rao
 from ..http import ApiError
 

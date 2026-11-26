@@ -6,10 +6,9 @@ from typing import Optional
 from urllib.parse import quote
 
 import typer
-from rich.table import Table
 
 from .. import protocol, wallet
-from .._common import YES, api, confirm, console, emit_json, group, local_time, tao
+from .._common import YES, Table, api, confirm, console, emit_json, group, local_time, tao
 
 app = group("Balance, ledger, TAO deposits and registered coldkeys.")
 coldkey_app = group("Coldkeys whose transfers credit your balance.")

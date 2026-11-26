@@ -6,18 +6,52 @@ import json
 from datetime import datetime
 
 import typer
-from rich.console import Console
+from rich.console import Console as RichConsole
+from rich.table import Table as RichTable
 
 from .http import Api, ApiError
-
-console = Console()
-err = Console(stderr=True)
 
 STATE: dict = {"api_url": None, "api_key": None}
 
 CONTEXT = {"help_option_names": ["-h", "--help"]}
 
 TAO = 1_000_000_000
+
+
+def _text_width(value: object) -> int:
+    text = getattr(value, "plain", None)
+    if text is None:
+        text = "" if value is None else str(value)
+    return max((len(line) for line in text.splitlines()), default=0)
+
+
+class Table(RichTable):
+    """Table that keeps the id column whole, so it can be copied into the next command."""
+
+    def add_column(self, header="", *args, **kwargs) -> None:
+        if header == "id":
+            kwargs["no_wrap"] = True
+        super().add_column(header, *args, **kwargs)
+
+    def add_row(self, *renderables, **kwargs) -> None:
+        super().add_row(*renderables, **kwargs)
+        for column, cell in zip(self.columns, renderables):
+            if column.header == "id":
+                column.no_wrap = True
+                column.min_width = max(column.min_width or 0, _text_width(column.header), _text_width(cell))
+
+
+class Console(RichConsole):
+    """Console that does not crop a table line when its id is wider than the terminal."""
+
+    def print(self, *objects, **kwargs):
+        if kwargs.get("soft_wrap") is None and any(isinstance(obj, Table) for obj in objects):
+            kwargs["soft_wrap"] = True
+        super().print(*objects, **kwargs)
+
+
+console = Console()
+err = Console(stderr=True)
 
 
 def group(help: str) -> typer.Typer:

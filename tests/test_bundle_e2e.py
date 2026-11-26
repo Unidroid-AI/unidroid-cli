@@ -71,6 +71,7 @@ def test_submit_bundle_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.M
     monkeypatch.setattr(hfrepo, "resolve", fake_resolve)
     monkeypatch.setattr(hfrepo, "push_weights", fake_push)
     monkeypatch.setattr(hfrepo, "local_token", lambda explicit=None: "hf_alice_write")
+    monkeypatch.setattr(hfrepo, "check_can_push", lambda repo, token: None)
 
     root = make_submission(tmp_path / "sub")
     assert "All checks passed" not in run("submission", "check", "--path", str(root), "--offline", ok=False).output

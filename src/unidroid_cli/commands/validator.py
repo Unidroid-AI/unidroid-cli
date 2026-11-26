@@ -8,10 +8,9 @@ from pathlib import Path
 from typing import Optional
 
 import typer
-from rich.table import Table
 
 from .. import agent, hfrepo, protocol, wallet
-from .._common import api, console, emit_json, err, group, hash_progress, local_time, report
+from .._common import Table, api, console, emit_json, err, group, hash_progress, local_time, report
 from ..http import ApiError
 
 app = group("Validator accounts: pending submissions and fetching one with every hash checked.")

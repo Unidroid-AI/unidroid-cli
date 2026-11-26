@@ -7,10 +7,9 @@ from typing import Optional
 
 import typer
 from rich.progress import BarColumn, DownloadColumn, Progress, TextColumn, TimeRemainingColumn, TransferSpeedColumn
-from rich.table import Table
 
 from .. import bench, config
-from .._common import api, console, emit_json, group, local_time
+from .._common import Table, api, console, emit_json, group, local_time
 from ..http import ApiError
 
 app = group("BenchHub: download, upload, link EnvHub environments and cache benchmark bundles.")

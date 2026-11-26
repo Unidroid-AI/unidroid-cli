@@ -115,6 +115,54 @@ def weights_problems(files: list[RepoFile], declared: dict[str, str], local: dic
     return problems
 
 
+def _status(exc: Exception) -> int | None:
+    return getattr(getattr(exc, "response", None), "status_code", None)
+
+
+def _cannot_write(repo: str, who: str | None = None) -> str:
+    owner = repo.split("/")[0]
+    as_who = f"The token belongs to {who!r}. " if who else ""
+    return (f"this Hugging Face token cannot write to {owner!r}. {as_who}Use a write token for {owner!r} "
+            f"(a fine-grained token needs repo.write on it), or create {repo} on huggingface.co first, "
+            f"or push the weights yourself and use --skip-upload")
+
+
+def check_can_push(repo: str, token: str) -> None:
+    """Fail before any hashing or fee when the token cannot write to the repo's namespace.
+
+    Raises HfRepoError for a bad or read-only token, or for a namespace the token has no write access to.
+    Network problems are not treated as a refusal: the push itself will then report them.
+    """
+    owner = repo.split("/")[0] if "/" in repo else ""
+    try:
+        who = verify_write_token(token)
+    except HfRepoError as exc:
+        if "invalid Hugging Face token" in str(exc) and _status(exc.__cause__ or exc) is None:
+            return  # could not reach Hugging Face; do not block
+        raise
+    if not owner:
+        return
+    name = who.get("name")
+    if owner == name:
+        return
+    for org in who.get("orgs") or []:
+        if org.get("name") == owner:
+            if org.get("roleInOrg") == "read":
+                raise HfRepoError(f"you are a read-only member of {owner!r} on Hugging Face; ask for write access")
+            break
+    else:
+        raise HfRepoError(_cannot_write(repo, name))
+    token_info = (who.get("auth") or {}).get("accessToken") or {}
+    fine = token_info.get("fineGrained") or {}
+    if token_info.get("role") == "fineGrained" and not any(
+        (p or "").startswith("repo.write") for p in fine.get("global") or []
+    ):
+        scoped = [s for s in fine.get("scoped") or []
+                  if (s.get("entity") or {}).get("name") in (owner, repo)]
+        if not any("repo.write" in (s.get("permissions") or []) for s in scoped):
+            raise HfRepoError(_cannot_write(repo, name))
+
+
 def push_weights(repo: str, files: dict[str, object], token: str, *, private: bool = True,
                  message: str = "Upload weights with udcli", on_delete=None) -> str:
     """Make the repo's main branch hold exactly ``files`` (path in repo -> local file) and return the commit SHA.
@@ -141,6 +189,8 @@ def push_weights(repo: str, files: dict[str, object], token: str, *, private: bo
     except HfRepoError:
         raise
     except Exception as exc:  # noqa: BLE001
+        if _status(exc) == 403 or "403 Forbidden" in str(exc):
+            raise HfRepoError(f"upload to {repo} refused: {_cannot_write(repo)}\n\nHugging Face said: {exc}") from exc
         raise HfRepoError(f"upload to {repo} failed: {exc}") from exc
     return info.oid
 

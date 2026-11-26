@@ -225,6 +225,7 @@ def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(hfrepo, "resolve", fake_resolve)
     monkeypatch.setattr(hfrepo, "push_weights", fake_push)
     monkeypatch.setattr(hfrepo, "local_token", lambda explicit=None: "local")
+    monkeypatch.setattr(hfrepo, "check_can_push", lambda repo, token: None)
     listing = run("challenge", "list").output
     assert "pi05-s1" in listing and "(VLA)" in listing
     row = json.loads(run("challenge", "list", "--json").output)[0]

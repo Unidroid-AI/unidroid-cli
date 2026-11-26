@@ -5,10 +5,9 @@ from __future__ import annotations
 from typing import Optional
 
 import typer
-from rich.table import Table
 
 from .. import config
-from .._common import STATE, YES, api, confirm, console, group, local_time
+from .._common import STATE, YES, Table, api, confirm, console, group, local_time
 from ..http import Api, ApiError
 
 app = group("Log in and out, see who you are, manage API keys and your Hugging Face read token.")

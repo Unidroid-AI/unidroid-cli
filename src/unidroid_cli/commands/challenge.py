@@ -5,9 +5,8 @@ from __future__ import annotations
 from typing import Optional
 
 import typer
-from rich.table import Table
 
-from .._common import api, console, emit_json, group, local_time, tao
+from .._common import Table, api, console, emit_json, group, local_time, tao
 
 app = group("Browse challenges and leaderboards.")
 
