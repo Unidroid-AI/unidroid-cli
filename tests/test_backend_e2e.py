@@ -21,7 +21,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from typer.testing import CliRunner  # noqa: E402
 
 from test_agent import make_submission  # noqa: E402
-from unidroid_cli import cli, hfrepo, http, wallet  # noqa: E402
+from unidroid_cli import bench, cli, hfrepo, http, wallet  # noqa: E402
 
 ADMIN = "admin@unidroid.test"
 
@@ -111,12 +111,12 @@ def api_key(client, session: str) -> str:
     return r.json()["key"]
 
 
-def write_bundle(folder: Path, bench_id: str) -> Path:
+def write_bundle(folder: Path, bench_id: str, fmt: str = "libero") -> Path:
     (folder / "scenes").mkdir(parents=True)
     (folder / "scenes" / "a.json").write_text("{}")
     (folder / "manifest.yaml").write_text(yaml.safe_dump({
         "id": bench_id, "name": bench_id, "category": "manipulation",
-        "format": "libero", "description": "test",
+        "format": fmt, "description": "test",
         "robot": "franka-panda", "robot_type": "arm"}))
     return folder
 
@@ -154,6 +154,18 @@ def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     r = client.post("/v1/admin/benchmarks/franka-tabletop-v13/accept", headers=admin,
                     json={"visibility": "public"})
     assert r.json()["state"] == "public_live"
+
+    # An isaac-eval bundle hosted on Unidroid, laid out like an EnvHub environment but not on EnvHub. The CLI
+    # refuses it before sending anything while benchmark.yaml is missing; the server accepts the complete one.
+    hosted = write_bundle(tmp_path / "ft-hosted", "franka-hosted", fmt="isaac-eval")
+    refused = run("bench", "upload", str(hosted), "--visibility", "public", ok=False)
+    assert isinstance(refused.exception, bench.BenchError) and "benchmark.yaml" in str(refused.exception)
+    assert "franka-hosted" not in run("bench", "status").output
+    (hosted / "benchmark.yaml").write_text("tasks: []\n")
+    assert "ok franka-hosted" in run("bench", "check", str(hosted)).output
+    assert "pending_review" in run("bench", "upload", str(hosted), "--visibility", "public").output
+    r = client.post("/v1/admin/benchmarks/franka-hosted/accept", headers=admin, json={"visibility": "public"})
+    assert r.json()["state"] == "public_live" and r.json()["source"]["kind"] == "hosted"
 
     now = datetime.now(UTC)
     names = ["contest_start", "eval_start", "review_start", "reward_start", "reward_end"]
@@ -265,3 +277,10 @@ def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     listed = {b["id"]: b["source"] for b in json.loads(run("bench", "list", "--json").output)}
     assert listed["franka-tabletop-v13"] == {"kind": "envhub", "envhub_env_id": "franka-tabletop-v13"}
     assert listed["libero-public"]["kind"] == "hosted"
+
+    # The hosted isaac-eval bundle arrives exactly as the EnvHub one does: the same files, no Nepher involved.
+    run("bench", "download", "franka-hosted")
+    cached = tmp_path / "home" / "bench-cache" / "franka-hosted"
+    assert (cached / "bundle" / "benchmark.yaml").is_file() and (cached / "bundle" / "manifest.yaml").is_file()
+    assert json.loads((cached / "meta.json").read_text())["source"] == "hosted"
+    assert listed["franka-hosted"] == {"kind": "hosted", "envhub_env_id": None}

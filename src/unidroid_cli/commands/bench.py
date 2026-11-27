@@ -88,6 +88,16 @@ def bench_upload(folder: Path, visibility: str = typer.Option(..., help="public|
                   + (f" ({v['review_note']})" if v.get("review_note") else ""))
 
 
+@app.command("check")
+def bench_check(folder: Path) -> None:
+    """Check a bundle folder before uploading it. No login and nothing is sent.
+
+    Runs the checks the server makes when an upload is verified: a valid manifest.yaml and, for
+    `format: isaac-eval` (laid out like a Nepher EnvHub environment), a benchmark.yaml beside it."""
+    manifest = bench.check(folder)
+    console.print(f"[green]ok[/green] {manifest['id']} ({manifest['format']})")
+
+
 @app.command("link")
 def bench_link(envhub_env_id: str = typer.Argument(..., help="Nepher EnvHub environment id"),
                visibility: str = typer.Option(..., help="public|private")) -> None:

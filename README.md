@@ -104,6 +104,7 @@ udcli validator fetch 42 --out ./submission-42 --wallet validator --hotkey defau
 udcli bench list [--category manipulation] [--visibility public]
 udcli bench info libero-spatial
 udcli bench download libero-spatial     # sha256-verified, cached
+udcli bench check ./my-bench            # what the server will check on upload; no login
 udcli bench upload ./my-bench --visibility private [--thumbnail cover.png]   # team role
 udcli bench link franka-tabletop-v13 --visibility private   # admin, Nepher EnvHub
 udcli bench status
@@ -123,6 +124,11 @@ API key.
 A bundle needs `manifest.yaml` with `id`, `name`, `category`, `format`,
 `description`. Optional: `robot` (for example `franka-panda`) and `robot_type` (any string, for example
 `arm` or `humanoid`). Put any revision in the id. A benchmark id is immutable.
+
+To run `isaac-eval` on a benchmark that stays off the Nepher EnvHub, upload it with `format: isaac-eval` in
+`manifest.yaml`, laid out like an EnvHub environment: `manifest.yaml` (its `id` equal to the benchmark id)
+and `benchmark.yaml` next to it, plus the task's assets. `udcli bench check` and the server verify those two
+files; other formats need only the manifest. Validators mount the bundle as it is, so no Nepher key is involved.
 
 ## Datasets
 

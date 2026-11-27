@@ -16,7 +16,11 @@ from .safe_extract import UnsafeArchive, safe_extract
 from .http import Api
 
 MANIFEST = "manifest.yaml"
+BENCHMARK = "benchmark.yaml"
 REQUIRED_KEYS = ("id", "name", "category", "format", "description")
+# Formats isaac-eval runs the way it runs a Nepher EnvHub environment. Keep in step with ISAAC_FORMATS in
+# unidroid_backend.services.bundle_check, which makes the same checks when the upload is verified.
+ISAAC_FORMATS = frozenset({"isaac-eval"})
 
 
 class BenchError(Exception):
@@ -124,9 +128,35 @@ def make_zip(folder: Path, out: Path, thumbnail: Path | None = None) -> None:
             zf.write(thumbnail, f"thumbnail{thumbnail.suffix.lower()}")
 
 
+def preflight(folder: Path, manifest: dict) -> list[str]:
+    """What would make the server refuse this folder as a bundle, so it fails before anything is zipped or sent.
+
+    An ``isaac-eval`` bundle is laid out like a Nepher EnvHub environment: ``benchmark.yaml`` sits next to
+    ``manifest.yaml``. Other formats need nothing more than the manifest, which ``read_manifest`` has checked."""
+    if str(manifest.get("format") or "").strip().lower() not in ISAAC_FORMATS:
+        return []
+    path = folder / BENCHMARK
+    if not path.is_file():
+        return [f"{manifest['format']} bundles must contain {BENCHMARK} next to {MANIFEST}"]
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (yaml.YAMLError, UnicodeDecodeError, OSError) as exc:
+        return [f"{BENCHMARK} is not valid YAML: {str(exc)[:200]}"]
+    return [] if isinstance(data, dict) else [f"{BENCHMARK} must be a mapping"]
+
+
+def check(folder: Path) -> dict:
+    """Read the folder's manifest and run ``preflight``. Returns the manifest, raises ``BenchError`` on a problem."""
+    manifest = read_manifest(folder)
+    problems = preflight(folder, manifest)
+    if problems:
+        raise BenchError("; ".join(problems))
+    return manifest
+
+
 def upload(api: Api, folder: Path, visibility: str, thumbnail: Path | None = None,
            progress=lambda done, total: None) -> dict:
-    manifest = read_manifest(folder)
+    manifest = check(folder)
     if thumbnail:
         manifest["thumbnail"] = f"thumbnail{thumbnail.suffix.lower()}"
     with tempfile.TemporaryDirectory() as tmpdir:

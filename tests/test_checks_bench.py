@@ -46,6 +46,59 @@ def test_manifest_and_zip(tmp_path: Path):
         assert sorted(zf.namelist()) == ["manifest.yaml", "scenes/a.json", "thumbnail.png"]
 
 
+def write_bundle(folder: Path, fmt: str, *files: str) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "manifest.yaml").write_text(
+        f"id: franka-s1\nname: Franka\ncategory: manipulation\nformat: {fmt}\ndescription: d\n")
+    for name in files:
+        (folder / name).write_text("version: 1\ntasks: []\n")
+
+
+def test_preflight_isaac_bundle_needs_benchmark_yaml(tmp_path: Path):
+    write_bundle(tmp_path, "isaac-eval")
+    assert "must contain benchmark.yaml next to manifest.yaml" in bench.preflight(tmp_path, bench.read_manifest(tmp_path))[0]
+    (tmp_path / "benchmark.yaml").write_text("- a\n- b\n")
+    assert bench.preflight(tmp_path, bench.read_manifest(tmp_path)) == ["benchmark.yaml must be a mapping"]
+    (tmp_path / "benchmark.yaml").write_text("a: [\n")
+    assert "not valid YAML" in bench.preflight(tmp_path, bench.read_manifest(tmp_path))[0]
+    (tmp_path / "benchmark.yaml").write_bytes(b"\xff\xfe\x00bad")
+    assert "not valid YAML" in bench.preflight(tmp_path, bench.read_manifest(tmp_path))[0]
+    (tmp_path / "benchmark.yaml").write_text("version: 1\ntasks: []\n")
+    assert bench.preflight(tmp_path, bench.read_manifest(tmp_path)) == []
+
+
+def test_preflight_ignores_other_formats_and_matches_the_format_loosely(tmp_path: Path):
+    write_bundle(tmp_path / "a", "libero")
+    assert bench.check(tmp_path / "a")["format"] == "libero"
+    write_bundle(tmp_path / "b", "ISAAC-Eval ")
+    with pytest.raises(bench.BenchError, match="benchmark.yaml"):
+        bench.check(tmp_path / "b")
+
+
+def test_upload_fails_before_any_request_when_the_bundle_is_incomplete(tmp_path: Path):
+    class NoApi:
+        def post(self, *args, **kwargs):
+            raise AssertionError("nothing may be sent")
+
+    write_bundle(tmp_path, "isaac-eval")
+    with pytest.raises(bench.BenchError, match="benchmark.yaml"):
+        bench.upload(NoApi(), tmp_path, "private")
+
+
+def test_bench_check_command(tmp_path: Path):
+    from typer.testing import CliRunner
+
+    from unidroid_cli.commands.bench import app
+
+    runner = CliRunner()
+    write_bundle(tmp_path, "isaac-eval", "benchmark.yaml")
+    ok = runner.invoke(app, ["check", str(tmp_path)])
+    assert ok.exit_code == 0 and "franka-s1" in ok.output and "isaac-eval" in ok.output
+    (tmp_path / "benchmark.yaml").unlink()
+    bad = runner.invoke(app, ["check", str(tmp_path)])
+    assert bad.exit_code != 0 and isinstance(bad.exception, bench.BenchError)
+
+
 def test_cache(tmp_path: Path):
     d = tmp_path / "x"
     (d / "bundle").mkdir(parents=True)
