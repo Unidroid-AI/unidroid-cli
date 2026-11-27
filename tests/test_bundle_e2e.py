@@ -32,8 +32,7 @@ def test_submit_bundle_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.M
     r = client.post("/v1/admin/challenges", headers=admin, json={
         "id": "pi05-bundle", "name": "pi0.5 bundle", "brain_id": "pi0.5-v0", "simulation": "isaacsim",
         "task_repo": "https://github.com/unidroid/franka-tabletop",
-        "eval_repo": "https://github.com/unidroid/franka-eval", "task_commit": "a" * 40, "eval_commit": "b" * 40, "brain_comm_commit": "c" * 40,
-        "sandbox_image": "ghcr.io/unidroid-ai/sandbox-isaaclab@sha256:" + "d" * 64,
+        "eval_repo": "https://github.com/unidroid/franka-eval", "task_commit": "a" * 40, "eval_commit": "b" * 40,        "sandbox_image": "ghcr.io/unidroid-ai/sandbox-isaaclab@sha256:" + "d" * 64,
         "public_eval": "runtime: brain\nbenchmark_env_id: b-pub\nnum_episodes: 1\nbrain:\n  socket_dir: /run/brain\n",
         "private_eval": "runtime: brain\nbenchmark_env_id: b-pub\nnum_episodes: 2\nbrain:\n  socket_dir: /run/brain\n",
         "public_benchmark_id": "b-pub", "private_benchmark_id": "b-pub",

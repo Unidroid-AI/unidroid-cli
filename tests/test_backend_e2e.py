@@ -178,8 +178,7 @@ def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
         "id": "pi05-s1", "name": "pi0.5 S1", "brain_id": "pi0.5-v0", "simulation": "isaacsim",
         "task_repo": "https://github.com/unidroid/franka-tabletop",
         "eval_repo": "https://github.com/unidroid/franka-eval",
-        "task_commit": "a" * 40, "eval_commit": "b" * 40, "brain_comm_commit": "c" * 40,
-        "sandbox_image": "ghcr.io/unidroid-ai/sandbox-isaaclab@sha256:" + "d" * 64,
+        "task_commit": "a" * 40, "eval_commit": "b" * 40,        "sandbox_image": "ghcr.io/unidroid-ai/sandbox-isaaclab@sha256:" + "d" * 64,
         "public_eval": public_eval, "private_eval": private_eval,
         "fee_base_rao": 100_000_000, "status": "active",
         "public_benchmark_id": "libero-public", "private_benchmark_id": "libero-hidden", **sched})

@@ -74,8 +74,6 @@ def challenge_show(challenge_id: str, as_json: bool = typer.Option(False, "--jso
     pins = c.get("pins") or {}
     console.print(f"  task commit   {pins.get('task_commit') or 'not pinned'}")
     console.print(f"  eval commit   {pins.get('eval_commit') or 'not pinned'}")
-    console.print(f"  brain-comm    {pins.get('brain_comm_repo') or '-'}@{pins.get('brain_comm_commit') or 'not pinned'}",
-                  markup=False)
     console.print(f"  sandbox       {pins.get('sandbox_image') or 'not pinned'}", markup=False)
     console.print(f"  public eval   {eval_summary(c.get('public_eval'))}")
     console.print(f"  private eval  {eval_summary(c.get('private_eval'))}")
