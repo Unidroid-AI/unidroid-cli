@@ -15,6 +15,7 @@ from .. import agent, checks, config, hfrepo, protocol, templates, uploads, wall
 from .._common import (
     Table, api, console, emit_json, group, hash_progress, local_time, pick_challenge, report, tao,
 )
+from ..axes import axis_tables
 from ..http import Api, ApiError
 
 app = group("Your entries, in order: hash, push, check, submit, then list and show.")
@@ -398,5 +399,11 @@ def submission_show(
                           local_time(r["created_at"]), r.get("error") or "")
         if p["results"]:
             console.print(table)
+        tables = axis_tables(p.get("axes"))
+        if tables:
+            console.print(f"  By axis ({p['axes'].get('validators', 1)} validator(s), stake-weighted; "
+                          "informational, not part of the score):")
+            for t in tables:
+                console.print(t)
         if not p["detail_visible"] and p["results"]:
-            console.print("  Success rate and episodes appear once the private config is revealed.")
+            console.print("  Success rate, episodes and the per-axis breakdown appear once the private config is revealed.")

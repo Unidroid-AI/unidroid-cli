@@ -66,9 +66,15 @@ udcli submission hash --path ./my-submission
 udcli submission check --path ./my-submission --challenge pi05-libero-s1
 udcli submission submit --path ./my-submission --hf-repo you/pi05-libero \
         --challenge pi05-libero-s1 --wallet miner --hotkey default
-udcli submission show 42              # each validator's status, score, success rate, episodes
+udcli submission show 42              # each validator's status, score, success rate, episodes, and success per axis level
 udcli challenge leaderboard pi05-libero-s1
+udcli challenge leaderboard pi05-libero-s1 --axis horizon --level multi   # success per level of an axis, ordered by one
 ```
+
+**Per-axis results.** When the evaluator reports them, `submission show` prints success rate per level of an axis
+(skill, horizon, clutter, scene, ...) with a 95% interval and the succeeded/episodes counts, and `challenge leaderboard
+--axis <axis>` adds one column per level (`--level <level>` orders the rows by it; `--json` returns the data). They
+are informational: score and rank never change. Private-phase breakdowns appear only once the private config is revealed.
 
 ### What a submission is
 

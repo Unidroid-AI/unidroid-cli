@@ -7,6 +7,7 @@ from typing import Optional
 import typer
 
 from .._common import Table, api, console, emit_json, group, local_time, tao
+from ..axes import AXES, board_table, level_names
 
 app = group("Browse challenges and leaderboards.")
 
@@ -89,12 +90,30 @@ def challenge_show(challenge_id: str, as_json: bool = typer.Option(False, "--jso
 
 @app.command("leaderboard")
 def challenge_leaderboard(challenge_id: str, phase: Optional[str] = typer.Option(None, help="public|private"),
+                          axis: Optional[str] = typer.Option(
+                              None, help=f"Add success per level of an axis ({'|'.join(AXES)}). Informational."),
+                          level: Optional[str] = typer.Option(
+                              None, help="With --axis: order the rows by success on this level."),
                           as_json: bool = typer.Option(False, "--json")) -> None:
-    """Ranked scores for the public or private phase."""
-    data = api(require_key=False).get(f"/v1/challenges/{challenge_id}/leaderboard",
-                                      params={"phase": phase} if phase else None)
+    """Ranked scores for the public or private phase. The rank is always by score; --axis adds a breakdown."""
+    if axis is not None and axis not in AXES:
+        raise typer.BadParameter(f"must be one of: {', '.join(AXES)}", param_hint="--axis")
+    if level is not None and axis is None:
+        raise typer.BadParameter("--level needs --axis", param_hint="--level")
+    params = {k: v for k, v in (("phase", phase), ("axis", axis), ("level", level)) if v}
+    data = api(require_key=False).get(f"/v1/challenges/{challenge_id}/leaderboard", params=params or None)
     if as_json:
         return emit_json(data)
+    if axis is not None:
+        levels = level_names({name: 1 for name in (data.get("axes_available") or {}).get(axis, [])})
+        if not levels:
+            console.print(f"No {axis} results to show yet (none reported, or the private phase is not revealed).")
+        elif level is not None and level not in levels:
+            raise typer.BadParameter(f"{axis} has the levels: {', '.join(levels)}", param_hint="--level")
+        else:
+            console.print(board_table(data["rows"], axis, levels, f"{data['phase']} leaderboard by {axis}", level))
+            console.print("Rank and score are unchanged; the levels are a breakdown with 95% intervals.")
+            return
     table = Table("rank", "hotkey", "repo", "score", "validators", "submitted", title=f"{data['phase']} leaderboard")
     for r in data["rows"]:
         table.add_row(str(r["rank"]), r["hotkey"][:12] + "...", f"{r['hf_repo']}@{r['commit_sha'][:8]}",
