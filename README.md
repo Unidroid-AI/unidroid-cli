@@ -74,7 +74,7 @@ udcli challenge leaderboard pi05-libero-s1 --axis horizon --level multi   # succ
 **Per-axis results.** When the evaluator reports them, `submission show` prints success rate per level of an axis
 (skill, horizon, clutter, scene, ...) with a 95% interval and the succeeded/episodes counts, and `challenge leaderboard
 --axis <axis>` adds one column per level (`--level <level>` orders the rows by it; `--json` returns the data). They
-are informational: score and rank never change. Private-phase breakdowns appear only once the private config is revealed.
+are informational: score and rank never change. Private-phase breakdowns appear once uploads close (Evaluation on).
 
 ### What a submission is
 

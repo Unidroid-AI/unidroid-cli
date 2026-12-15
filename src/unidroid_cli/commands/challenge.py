@@ -107,7 +107,7 @@ def challenge_leaderboard(challenge_id: str, phase: Optional[str] = typer.Option
     if axis is not None:
         levels = level_names({name: 1 for name in (data.get("axes_available") or {}).get(axis, [])})
         if not levels:
-            console.print(f"No {axis} results to show yet (none reported, or the private phase is not revealed).")
+            console.print(f"No {axis} results to show yet (none reported, or the private phase is still in Contest).")
         elif level is not None and level not in levels:
             raise typer.BadParameter(f"{axis} has the levels: {', '.join(levels)}", param_hint="--level")
         else:

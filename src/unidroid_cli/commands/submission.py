@@ -406,4 +406,4 @@ def submission_show(
             for t in tables:
                 console.print(t)
         if not p["detail_visible"] and p["results"]:
-            console.print("  Success rate, episodes and the per-axis breakdown appear once the private config is revealed.")
+            console.print("  Success rate, episodes and the per-axis breakdown appear once uploads close (Evaluation on).")
