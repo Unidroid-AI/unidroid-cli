@@ -15,7 +15,6 @@ from typing import Any
 BUNDLE_SUBMISSION_TYPE = "unidroid.submission"
 BUNDLE_DATE_TIME = (1980, 1, 1, 0, 0, 0)
 BUNDLE_FILE_MODE = 0o100644
-COLDKEY_TYPE = "unidroid.coldkey"
 PUBLICATION_TERMS = "unidroid.publish-winners"
 
 
@@ -81,6 +80,3 @@ def bundle_submission_payload(*, challenge_id: str, hotkey: str, hf_repo: str, c
         "timestamp": timestamp,
     }
 
-
-def coldkey_message(*, user_id: int, coldkey: str, nonce: str) -> bytes:
-    return canonical_json({"type": COLDKEY_TYPE, "user_id": user_id, "coldkey": coldkey, "nonce": nonce})

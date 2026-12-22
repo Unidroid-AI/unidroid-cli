@@ -105,6 +105,16 @@ def signup(client, email: str) -> dict:
     return r.json()
 
 
+def credit_usd(user_id: int, micros: int, ref: str) -> None:
+    """Test funds straight through the ledger, in micro-dollars (a real deposit needs the chain watcher)."""
+    from unidroid_backend.db import get_sessionmaker
+    from unidroid_backend.services import ledger
+
+    with get_sessionmaker()() as db:
+        ledger.credit_user(db, user_id, micros, kind="adjustment", ref=ref, note="test")
+        db.commit()
+
+
 def api_key(client, session: str) -> str:
     r = client.post("/v1/account/api-keys", headers={"Authorization": f"Bearer {session}"},
                     json={"name": "cli"})
@@ -192,31 +202,23 @@ def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
         "eval_repo": "https://github.com/unidroid/franka-eval",
         "task_commit": "a" * 40, "eval_commit": "b" * 40,        "sandbox_image": "ghcr.io/unidroid-ai/sandbox-isaaclab@sha256:" + "d" * 64,
         "public_eval": public_eval, "private_eval": private_eval,
-        "fee_base_rao": 100_000_000, "status": "active",
+        "fee_base": 100_000, "fee_max": 500_000, "status": "active",  # $0.10 and $0.50 in micro-dollars
         "public_benchmark_id": "libero-public", "private_benchmark_id": "libero-hidden", **sched})
     assert r.status_code == 200, r.text
     client.post("/v1/admin/benchmarks/libero-hidden/accept", headers=admin,
                 json={"visibility": "private", "challenge_id": "pi05-s1"})
 
-    # Miner: login, HF token, coldkey, deposit.
+    # Miner: login, HF token, funds.
     miner = signup(client, "m@x.test")
     run("auth", "login", "--key", api_key(client, miner["token"]))
     assert "m@x.test" in run("auth", "whoami").output
     hub.tokens["hf_alice_readtoken"] = "alice"
     assert "alice" in run("auth", "hf", "set", "--token", "hf_alice_readtoken").output
-    coldkey, hotkey = make_signer(), make_signer()
-    monkeypatch.setattr(wallet, "coldkey_signer", lambda name, path=None: coldkey)
+    hotkey = make_signer()
     monkeypatch.setattr(wallet, "hotkey_signer", lambda name, hk, path=None: hotkey)
-    run("account", "coldkey", "register", "--wallet", "miner")
-    set_chain(transfers=[{"ref": "1-1", "sender": coldkey.ss58, "receiver": platform, "amount_rao": 10**9}],
-              registered=[hotkey.ss58])
-    assert "Credited" in run("account", "claim", "1-1").output
-    assert "1.0000 TAO" in run("account", "balance").output
-    monkeypatch.setattr(wallet, "coldkey_address", lambda name, path=None: coldkey.ss58)
-    assert "removed" in run("account", "coldkey", "remove", "--wallet", "miner", "--yes").output
-    run("account", "coldkey", "register", "--wallet", "miner")
-    assert "removed" in run("account", "coldkey", "remove", coldkey.ss58, "--yes").output
-    run("account", "coldkey", "register", "--wallet", "miner")
+    set_chain(registered=[hotkey.ss58])
+    credit_usd(miner["user"]["id"], 1_000_000, "test-funds:miner")
+    assert "$1.00" in run("account", "balance").output
 
     # Submission folder: hash weights, check, push to (fake) Hugging Face, upload the bundle.
     root = make_submission(tmp_path / "sub")
@@ -247,9 +249,11 @@ def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert "github.com/unidroid/franka-tabletop" in shown
     assert "All checks passed" in run("submission", "check", "--path", str(root), "--challenge", "pi05-s1").output
     out = run("submission", "submit", "--path", str(root), "--hf-repo", "alice/pi05", "--yes")
-    assert "Submitted" in out.output and "0.1000 TAO" in out.output
+    assert "Submitted" in out.output and "$0.10" in out.output
     assert "accepted" in run("submission", "list").output
-    assert "0.9000 TAO" in run("account", "balance").output
+    assert "$0.90" in run("account", "balance").output
+    ledger = run("account", "ledger").output
+    assert "-$0.10" in ledger and "$0.90" in ledger
     sub_id = json.loads(run("submission", "list", "--json").output)[0]["id"]
     shown = run("submission", "show", str(sub_id)).output
     assert "[counted]" in shown and "public evaluation, running: score -" in shown

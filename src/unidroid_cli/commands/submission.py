@@ -125,17 +125,17 @@ def _terms_and_fee(client: Api, ch: dict, yes: bool) -> None:
     if not yes and not typer.confirm("Accept the terms and submit?"):
         raise typer.Exit(1)
     fs = ch.get("fee_schedule") or {}
-    fee = amount(ch.get("fee"), ch.get("fee_rao"))
-    base = amount(fs.get("base"), fs.get("base_rao")) if fs else 0
-    top = amount(fs.get("max"), fs.get("max_rao")) if fs else 0
+    fee = amount(ch.get("fee"))
+    base = amount(fs.get("base")) if fs else 0
+    top = amount(fs.get("max")) if fs else 0
     if fs and fee > base:
-        note = (f" It falls back to {money(fs.get('base'), fs.get('base_rao'))} {fs['decay_hours']:g}h after your "
+        note = (f" It falls back to {money(fs.get('base'))} {fs['decay_hours']:g}h after your "
                 "last upload to this challenge.")
     elif fs and top > base:
-        note = f" Uploading again within {fs['decay_hours']:g}h costs up to {money(fs.get('max'), fs.get('max_rao'))}."
+        note = f" Uploading again within {fs['decay_hours']:g}h costs up to {money(fs.get('max'))}."
     else:
         note = ""
-    console.print(f"Submission fee: [bold]{money(ch.get('fee'), ch.get('fee_rao'))}[/bold] "
+    console.print(f"Submission fee: [bold]{money(ch.get('fee'))}[/bold] "
                   f"(charged from your platform balance).{note}")
 
 
@@ -241,7 +241,7 @@ def _finish_upload(client: Api, info: dict, archive: Path, state_file: Path) -> 
     state_file.unlink(missing_ok=True)
     archive.unlink(missing_ok=True)
     console.print(f"[green]Submitted[/green] #{result['id']} to {result['challenge_id']} as {result['hotkey']}; "
-                  f"fee {money(result.get('fee'), result.get('fee_rao'))}. Bundle sha256 {result['bundle']['sha256']}. Keep "
+                  f"fee {money(result.get('fee'))}. Bundle sha256 {result['bundle']['sha256']}. Keep "
                   f"{result['hf_repo']}@{result['commit_sha'][:10]} available and unchanged until Review is done.")
     return result
 
@@ -360,7 +360,7 @@ def submission_list(as_json: bool = typer.Option(False, "--json")) -> None:
     for s in rows:
         table.add_row(str(s["id"]), s["challenge_id"], f"{s['hf_repo']}@{s['commit_sha'][:8]}", s["hotkey"][:10] + "...",
                       s["status"] + (f" ({s['status_reason']})" if s["status_reason"] else ""),
-                      _summary_text(s.get("evaluation")), money(s.get("fee"), s.get("fee_rao")),
+                      _summary_text(s.get("evaluation")), money(s.get("fee")),
                       local_time(s["submitted_at"]), *([s["published_repo"] or ""] if published else []))
     console.print(table)
 

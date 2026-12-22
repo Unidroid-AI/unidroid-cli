@@ -160,7 +160,13 @@ def funded_backend(backend, monkeypatch):  # noqa: F811
     chain = FakeChain()
     monkeypatch.setattr(funding, "load_wallet", lambda name, hotkey, path: object())
     monkeypatch.setattr(funding, "wallet_addresses", lambda w: (COLD, HOT))
-    monkeypatch.setattr(funding, "SdkChain", lambda network, coldkey: chain)
+    chain.networks = []
+
+    def sdk_chain(network, coldkey):
+        chain.networks.append(network)
+        return chain
+
+    monkeypatch.setattr(funding, "SdkChain", sdk_chain)
     return backend[0], chain
 
 
@@ -177,6 +183,7 @@ def test_fund_gamma_end_to_end(funded_backend):
     [(kind, rao, min_out, to, units, shielded)] = chain.sent
     assert kind == "mint_and_send" and to == dest and units == 25 * GAMMA and min_out == units + MIN_GAMMA
     assert shielded and "Sent" in out and "100-2" in out
+    assert chain.networks == [client.get("/v1/platform").json()["network"]]  # the network Unidroid runs on
 
     # A failed payment is reported as such, and frees the way for the next one.
     chain.result = Sent(ok=False, extrinsic=None, block=None, message="SlippageTooHigh")

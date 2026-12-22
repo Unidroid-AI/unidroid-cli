@@ -172,7 +172,8 @@ udcli dataset download franka-pick-place-v1 [--out ./data] [--extract]
 ```
 
 Downloads resume and are checked against the published sha256. Archives unpack safely: nothing leaves the target folder.
-Admins upload and price datasets (`dataset upload`, `set-price`, `media`, `uploads`); a super admin approves an admin's
+Admins upload and price datasets in US dollars (`dataset upload --price 12.50`, `set-price`, `media`, `uploads`); a
+super admin approves an admin's
 upload (`pending`, `approve`, `reject`, `archive`). `upload --hf-repo` publishes a free public sample to Hugging Face
 with your local token after you confirm; run `udcli dataset upload -h` for sampling options.
 

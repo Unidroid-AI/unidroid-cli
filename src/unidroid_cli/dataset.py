@@ -19,7 +19,6 @@ from . import uploads
 from .safe_extract import UnsafeArchive, safe_extract
 from .http import Api, ApiError, raw_client
 
-TAO = 1_000_000_000
 FORMATS = {".tar.gz": "tar.gz", ".tgz": "tar.gz", ".tar": "tar", ".zip": "zip"}
 CHUNK = 8 << 20
 NET_CHUNK = 256 << 10  # small enough that the progress bar moves smoothly, even on a slow link
@@ -44,24 +43,8 @@ class PreparedArchive:
     reused_staged: bool = False
 
 
-def tao_to_rao(text: str) -> int:
-    """Exact conversion of a TAO amount typed by a person ("0.25") to rao."""
-    try:
-        value = Decimal(str(text).strip())
-    except InvalidOperation:
-        raise DatasetError(f"{text!r} is not a number of TAO") from None
-    if not value.is_finite() or value < 0:
-        raise DatasetError("the price must be zero or more TAO")
-    rao = value * TAO
-    if rao != rao.to_integral_value():
-        raise DatasetError("the price has more than 9 decimal places")
-    return int(rao)
-
-
-def price_to_base(text: str, unit: str) -> int:
-    """A price typed by a person in the balance unit: TAO to rao (9 decimals), USD to micro-dollars (cents)."""
-    if unit == "TAO":
-        return tao_to_rao(text)
+def price_to_micro_usd(text: str) -> int:
+    """A price typed by a person in dollars ("12.50" or "$12.50") to micro-dollars, whole cents only."""
     try:
         value = Decimal(str(text).strip().removeprefix("$"))
     except InvalidOperation:
@@ -299,7 +282,7 @@ def upload(api: Api, archive: Path, meta: dict, *, sha256: str | None = None, jo
            progress: Progress | None = None, on_resume: Callable[[int, int], None] | None = None) -> dict:
     """Upload one archive. Running it again after an interruption continues with the parts still missing.
 
-    ``meta`` holds the catalog fields (id, name, license, price_rao, ...). Memory use is about
+    ``meta`` holds the catalog fields (id, name, license, price, ...). Memory use is about
     ``jobs`` times the part size (128 MB by default).
     """
     size = archive.stat().st_size

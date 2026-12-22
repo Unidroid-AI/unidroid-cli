@@ -40,23 +40,3 @@ def hotkey_signer(name: str, hotkey: str, path: str | None = None) -> Signer:
     kp = wallet.hotkey
     return Signer(kp.ss58_address, lambda msg: kp.sign(msg).hex())
 
-
-def coldkey_signer(name: str, path: str | None = None) -> Signer:
-    wallet = _wallet(name, "default", path)
-    if not wallet.coldkey_file.exists_on_device():
-        raise WalletError(
-            f"coldkey for wallet '{name}' not found. Pass --wallet (check `btcli wallet list`)."
-        )
-    kp = wallet.coldkey  # prompts for the coldkey password
-    return Signer(kp.ss58_address, lambda msg: kp.sign(msg).hex())
-
-
-def coldkey_address(name: str, path: str | None = None) -> str:
-    """Public SS58 of a wallet coldkey. Does not unlock the key."""
-    wallet = _wallet(name, "default", path)
-    pub = wallet.coldkeypub_file
-    if not pub.exists_on_device():
-        raise WalletError(
-            f"coldkey for wallet '{name}' not found. Pass --wallet (check `btcli wallet list`)."
-        )
-    return wallet.coldkeypub.ss58_address
