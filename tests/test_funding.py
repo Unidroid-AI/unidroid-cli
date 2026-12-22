@@ -215,3 +215,22 @@ def test_fund_gamma_end_to_end(funded_backend):
     assert "Cleared 1" in run("account", "fund", "--forget-pending").output
     run("account", "fund", "--gamma", "1", "--yes", "--wait", "0")
     assert len(chain.sent) == 5
+
+
+def test_fund_under_the_minimum_asks_first(funded_backend):
+    from typer.testing import CliRunner
+
+    from unidroid_cli import cli
+
+    client, chain = funded_backend
+    user = signup(client, "small@x.test")
+    run("auth", "login", "--key", api_key(client, user["token"]))
+    assert "Minimum deposit $20.00" in run("account", "deposit").output
+
+    declined = CliRunner().invoke(cli.app, ["account", "fund", "--gamma", "5", "--wait", "0"], input="n\n")
+    assert declined.exit_code != 0 and "under the $20.00 minimum" in declined.output
+    assert chain.sent == []  # nothing was built or signed
+
+    out = run("account", "fund", "--gamma", "25", "--yes", "--wait", "0").output
+    assert "minimum" not in out and len(chain.sent) == 1
+

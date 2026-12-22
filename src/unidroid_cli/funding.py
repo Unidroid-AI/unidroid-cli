@@ -387,7 +387,7 @@ def wait_for_credit(get_deposits, *, asset: str, amount: str, since: float, time
         for d in get_deposits().get("deposits", []):
             created = datetime.fromisoformat(d["created_at"].replace("Z", "+00:00")).timestamp()
             if (d["asset"] == asset and Decimal(d["amount"]) == Decimal(amount) and created >= since - 60
-                    and d["status"] in ("credited", "unattributed", "held", "recorded")):
+                    and d["status"] in ("credited", "below_minimum", "unattributed", "held", "recorded")):
                 return d
         if now() >= deadline:
             return None

@@ -49,6 +49,12 @@ def account_deposit(as_json: bool = typer.Option(False, "--json")) -> None:
             console.print(f"  - {line.replace('`', '')}", markup=False, highlight=False)
         if a.get("haircut_bps"):
             console.print(f"  credited less {a['haircut_bps'] / 100:.2f}%")
+    minimum, waiting = data.get("minimum"), data.get("below_minimum")
+    if minimum and minimum.get("amount"):
+        console.print(f"\nMinimum deposit {minimum['display']}. A smaller one is kept and credited once your deposits "
+                      f"under the minimum add up to {minimum['display']}.", highlight=False)
+        if waiting and waiting.get("amount"):
+            console.print(f"Waiting now: {waiting['display']}.", highlight=False)
     console.print("\nCopy the address whole; check the first and last characters after pasting.")
 
 
@@ -62,8 +68,14 @@ def account_deposits(as_json: bool = typer.Option(False, "--json")) -> None:
         console.print(f"{data['crediting']} deposit(s) being credited: this takes a few minutes. Do not send again.")
     table = Table("block time", "asset", "amount", "status", "credited", "block")
     for d in data["deposits"]:
-        table.add_row(local_time(d["block_time"]), _label(d), d["amount"], d["status_text"],
-                      d["credited"]["display"] if d.get("credited") else "-", str(d["block"]))
+        if d.get("credited"):
+            credited = d["credited"]["display"]
+        elif d.get("status") == "below_minimum" and d.get("value"):
+            credited = f"{d['value']['display']} waiting"
+        else:
+            credited = "-"
+        table.add_row(local_time(d["block_time"]), _label(d), d["amount"], d["status_text"], credited,
+                      str(d["block"]))
     console.print(table)
 
 
@@ -130,6 +142,12 @@ def _fund(client: Api, *, gamma, tao_amount, from_deposit, wallet_name, hotkey_n
 
     if tao_amount is not None:
         rao = funding.parse_tao(tao_amount)
+        try:
+            tao_usd = (client.get("/v1/platform/deposit-rates") or {}).get("TAO")
+        except Exception:  # noqa: BLE001 - only for a warning
+            tao_usd = None
+        if tao_usd:
+            _warn_below_minimum(info, Decimal(rao) / funding.RAO * Decimal(str(tao_usd)), yes)
         free = chain.free_rao(coldkey)
         if free <= rao:
             raise funding.FundingError(f"this wallet has {funding.fmt_tao(free)} free")
@@ -144,6 +162,7 @@ def _fund(client: Api, *, gamma, tao_amount, from_deposit, wallet_name, hotkey_n
         return
 
     usd = funding.parse_usd(gamma)
+    _warn_below_minimum(info, usd, yes)
     netuid = int(asset["netuid"])
     if from_deposit:
         units = funding.plan_from_deposit(chain, coldkey=coldkey, hotkey=hot, netuid=netuid, dest=dest, usd=usd)
@@ -176,6 +195,20 @@ def _fund(client: Api, *, gamma, tao_amount, from_deposit, wallet_name, hotkey_n
     _report(client, sent, asset["asset"], str(Decimal(units) / funding.GAMMA), started, wait)
 
 
+def _warn_below_minimum(info: dict, usd, yes: bool) -> None:
+    """Ask before sending a deposit that, with what already waits, stays under the minimum."""
+    from decimal import Decimal
+
+    minimum = Decimal((info.get("minimum") or {}).get("amount") or 0) / 1_000_000
+    waiting = Decimal((info.get("below_minimum") or {}).get("amount") or 0) / 1_000_000
+    if minimum <= 0 or usd + waiting >= minimum:
+        return
+    console.print(f"[yellow]About ${usd:.2f} is under the ${minimum:.2f} minimum deposit.[/yellow] It is kept, and "
+                  f"credited once your deposits under the minimum add up to ${minimum:.2f}"
+                  f" (waiting now: ${waiting:.2f}).", highlight=False)
+    confirm("Send it anyway?", yes)
+
+
 def _report(client: Api, sent: funding.Sent, asset: str, amount: str, started: float, wait: int) -> None:
     if not sent.ok:
         raise funding.FundingError(f"the chain refused it, nothing was sent: {sent.message}")
@@ -192,6 +225,8 @@ def _report(client: Api, sent: funding.Sent, asset: str, amount: str, started: f
         bal = client.get("/v1/account/balance")
         console.print(f"[green]Credited {row['credited']['display']}[/green]. "
                       f"Balance: [bold]{money(bal.get('balance'))}[/bold]")
+    elif row["status"] == "below_minimum":
+        console.print(f"Received: {row['status_text']}. {row.get('note') or ''}".rstrip(), highlight=False)
     else:
         console.print(f"Received: {row['status_text']}.")
 
