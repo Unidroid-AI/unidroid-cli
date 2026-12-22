@@ -3,12 +3,19 @@ atomic extrinsic. The keys never leave this machine; the server only gives out t
 
 ``bittensor`` (the SDK) is imported lazily: ``pip install "unidroid-cli[fund]"``.
 
+Gamma is minted one of two ways:
+
+- **With TAO**: ``mint_gamma`` buys SN131 alpha with TAO and burns it.
+- **With alpha**: ``mint_gamma_with_stake`` burns SN131 alpha the coldkey already has staked on a hotkey. The stake is
+  destroyed, not unstaked. ``fund --gamma`` uses it when one stake position covers the amount (``--pay-with auto``),
+  and TAO otherwise.
+
 Safety rules:
 
-- **Exact amount, atomic.** ``fund --gamma`` signs one ``Utility.batch_all``: ``mint_gamma`` into the user's own
-  deposit at their hotkey, then ``transfer_gamma`` of exactly the dollar amount from it to their Unidroid address.
-  The mint's ``min_amount_out`` is the amount sent plus 0.1 gamma, so either the mint covers the transfer (and the
-  remainder left in the deposit is a legal 0.1 gamma or more) or the whole extrinsic reverts: no TAO is spent on a
+- **Exact amount, atomic.** ``fund --gamma`` signs one ``Utility.batch_all``: the mint into the user's own deposit at
+  their hotkey, then ``transfer_gamma`` of exactly the dollar amount from it to their Unidroid address. The mint's
+  ``min_amount_out`` is the amount sent plus 0.1 gamma, so either the mint covers the transfer (and the remainder
+  left in the deposit is a legal 0.1 gamma or more) or the whole extrinsic reverts: no TAO or alpha is spent on a
   mint that does not reach Unidroid.
 - **One payment at a time.** Each payment is journaled before it is signed. While an earlier one's outcome is
   unknown (the process died, the connection dropped), no new one is built: check ``udcli account deposits`` and
@@ -38,6 +45,10 @@ MAX_QUOTE_ROUNDS = 8
 
 class FundingError(Exception):
     pass
+
+
+class NoAlpha(FundingError):
+    """The coldkey has no stake on the subnet to burn."""
 
 
 # ---------------------------------------------------------------- amounts
@@ -77,6 +88,10 @@ def fmt_gamma(units: int) -> str:
     return f"{Decimal(units) / GAMMA:.9f}".rstrip("0").rstrip(".") + " gamma"
 
 
+def fmt_alpha(rao: int) -> str:
+    return f"{Decimal(rao) / RAO:.9f}".rstrip("0").rstrip(".") + " alpha"
+
+
 # ---------------------------------------------------------------- chain
 
 @dataclass(frozen=True)
@@ -105,22 +120,38 @@ class Chain(Protocol):
 
     def send_tao(self, wallet: Any, dest: str, rao: int) -> Sent: ...
 
+    def stakes(self, coldkey: str, netuid: int) -> list[tuple[str, int]]:
+        """(hotkey, alpha rao) of every stake ``coldkey`` holds on ``netuid``, empty ones left out."""
+
+    def quote_mint_with_stake(self, netuid: int, stake_hotkey: str, hotkey: str, alpha: int) -> int:
+        """Gamma units burning ``alpha`` of the stake on ``stake_hotkey`` would credit now; raises FundingError with
+        the chain's reason."""
+
+    def mint_with_stake_and_send_fee(self, coldkey: str, netuid: int, stake_hotkey: str, hotkey: str, alpha: int,
+                                     dest: str, units: int) -> int: ...
+
+    def mint_with_stake_and_send(self, wallet: Any, netuid: int, stake_hotkey: str, hotkey: str, alpha: int,
+                                 min_out: int, dest: str, units: int, shielded: bool) -> Sent: ...
+
 
 @dataclass(frozen=True)
 class GammaPlan:
     usd: Decimal
     units: int        # gamma sent to Unidroid (= dollars credited)
-    rao: int          # TAO spent minting
+    source: str       # "tao": bought alpha is burned; "alpha": staked alpha is burned
+    amount: int       # TAO (rao) or alpha (its rao) the mint spends
     quoted: int       # gamma the mint would credit at the current quote
     min_out: int      # the mint reverts below this: units + 0.1 gamma
-    fee: int          # estimated network fee, rao
+    fee: int          # estimated network fee, rao of TAO
     leftover: int     # gamma left in the user's deposit at the quote (at least 0.1)
+    stake_hotkey: str | None = None  # "alpha": the hotkey the burned stake is on
+    staked: int = 0                  # "alpha": the stake held there before the burn
 
 
-def plan_gamma(chain: Chain, *, coldkey: str, hotkey: str, netuid: int, dest: str, usd: Decimal,
-               slippage: Decimal) -> GammaPlan:
-    """How much TAO to mint with so that, even ``slippage`` below today's quote, the mint covers the transfer of
-    exactly ``usd`` gamma and leaves the 0.1 gamma the chain requires behind."""
+def _check_gamma(chain: Chain, *, coldkey: str, hotkey: str, netuid: int, dest: str, usd: Decimal,
+                 slippage: Decimal) -> tuple[int, int, int]:
+    """(units sent, least gamma the mint may give, gamma already in the deposit), after the checks every mint
+    shares."""
     if not Decimal("0.001") <= slippage <= Decimal("0.2"):
         raise FundingError("--max-slippage must be between 0.1% and 20%")
     units = int(usd * GAMMA)
@@ -131,21 +162,40 @@ def plan_gamma(chain: Chain, *, coldkey: str, hotkey: str, netuid: int, dest: st
     owner, held = chain.deposit(netuid, hotkey)
     if owner is not None and owner != coldkey:
         raise FundingError(f"the gamma deposit at hotkey {hotkey} belongs to another coldkey: pick another --hotkey")
-    min_out = units + MIN_GAMMA
+    return units, units + MIN_GAMMA, held
+
+
+def _size_mint(quote, min_out: int, slippage: Decimal, cap: int | None = None) -> tuple[int, int] | None:
+    """(amount, gamma quoted) for the least amount whose quote, even ``slippage`` below it, still gives
+    ``min_out``; None when no amount up to ``cap`` does."""
     target = int((Decimal(min_out) / (1 - slippage)).to_integral_value(ROUND_CEILING))
     # Probe the rate, then aim just past the target from either side: price impact makes the quote sublinear,
-    # so a proportional step from below can fall short and is retried. Keep the least TAO that covers it.
-    rao, best = RAO // 10, None
+    # so a proportional step from below can fall short and is retried. Keep the least amount that covers it.
+    amount, best = RAO // 10 if cap is None else min(RAO // 10, cap), None
     for _ in range(MAX_QUOTE_ROUNDS):
-        quoted = chain.quote_mint(netuid, hotkey, rao)
+        quoted = quote(amount)
         if quoted <= 0:
             raise FundingError("the chain quotes no gamma for this mint")
         if quoted >= target:
-            if best is None or rao < best[0]:
-                best = (rao, quoted)
+            if best is None or amount < best[0]:
+                best = (amount, quoted)
             if quoted <= target * Decimal("1.005"):
                 break
-        rao = int((Decimal(rao) * target / quoted * Decimal("1.002")).to_integral_value(ROUND_CEILING))
+        elif cap is not None and amount >= cap:
+            break  # even all of it falls short
+        amount = int((Decimal(amount) * target / quoted * Decimal("1.002")).to_integral_value(ROUND_CEILING))
+        if cap is not None:
+            amount = min(amount, cap)
+    return best
+
+
+def plan_gamma(chain: Chain, *, coldkey: str, hotkey: str, netuid: int, dest: str, usd: Decimal,
+               slippage: Decimal) -> GammaPlan:
+    """How much TAO to mint with so that, even ``slippage`` below today's quote, the mint covers the transfer of
+    exactly ``usd`` gamma and leaves the 0.1 gamma the chain requires behind."""
+    units, min_out, held = _check_gamma(chain, coldkey=coldkey, hotkey=hotkey, netuid=netuid, dest=dest, usd=usd,
+                                        slippage=slippage)
+    best = _size_mint(lambda rao: chain.quote_mint(netuid, hotkey, rao), min_out, slippage)
     if best is None:
         raise FundingError("could not find a mint amount that covers the transfer; try a smaller amount")
     rao, quoted = best
@@ -154,8 +204,39 @@ def plan_gamma(chain: Chain, *, coldkey: str, hotkey: str, netuid: int, dest: st
     if free < rao + fee:
         raise FundingError(f"this wallet has {fmt_tao(free)} free; minting needs {fmt_tao(rao)} plus "
                            f"{fmt_tao(fee)} network fee")
-    return GammaPlan(usd=usd, units=units, rao=rao, quoted=quoted, min_out=min_out, fee=fee,
+    return GammaPlan(usd=usd, units=units, source="tao", amount=rao, quoted=quoted, min_out=min_out, fee=fee,
                      leftover=held + quoted - units)
+
+
+def plan_gamma_from_stake(chain: Chain, *, coldkey: str, hotkey: str, netuid: int, dest: str, usd: Decimal,
+                          slippage: Decimal, stake_hotkey: str | None = None) -> GammaPlan:
+    """As ``plan_gamma``, burning alpha the coldkey has staked on ``netuid`` instead of buying it with TAO.
+
+    The burn comes from one stake position: ``stake_hotkey`` when given, else the largest. Raises ``NoAlpha`` when
+    there is no stake to burn."""
+    units, min_out, held = _check_gamma(chain, coldkey=coldkey, hotkey=hotkey, netuid=netuid, dest=dest, usd=usd,
+                                        slippage=slippage)
+    positions = sorted(((h, a) for h, a in chain.stakes(coldkey, netuid) if a > 0), key=lambda p: -p[1])
+    if not positions:
+        raise NoAlpha(f"this wallet has no subnet {netuid} stake")
+    if stake_hotkey is not None:
+        named = [p for p in positions if p[0] == stake_hotkey]
+        if not named:
+            raise NoAlpha(f"this wallet has no subnet {netuid} stake on {stake_hotkey}")
+        positions = named
+    stake_hot, staked = positions[0]
+    best = _size_mint(lambda alpha: chain.quote_mint_with_stake(netuid, stake_hot, hotkey, alpha), min_out,
+                      slippage, cap=staked)
+    if best is None:
+        raise FundingError(f"{fmt_alpha(staked)} staked on {stake_hot} does not cover ${usd} with "
+                           f"{slippage:%} slippage")
+    alpha, quoted = best
+    fee = chain.mint_with_stake_and_send_fee(coldkey, netuid, stake_hot, hotkey, alpha, dest, units)
+    free = chain.free_rao(coldkey)
+    if free < fee:
+        raise FundingError(f"this wallet has {fmt_tao(free)} free; the network fee needs {fmt_tao(fee)}")
+    return GammaPlan(usd=usd, units=units, source="alpha", amount=alpha, quoted=quoted, min_out=min_out, fee=fee,
+                     leftover=held + quoted - units, stake_hotkey=stake_hot, staked=staked)
 
 
 def plan_from_deposit(chain: Chain, *, coldkey: str, hotkey: str, netuid: int, dest: str, usd: Decimal) -> int:
@@ -364,6 +445,47 @@ class SdkChain:
         b = self.bittensor
         return self._sent(self.client.execute(b.Transfer(dest, amount_tao=b.rao(rao), keep_alive=True), wallet,
                                               shielded=False))
+
+    def stakes(self, coldkey, netuid):
+        from bittensor._generated.runtime_apis import StakeInfoRuntimeApi
+
+        rows = self.client.runtime(StakeInfoRuntimeApi.get_stake_info_for_coldkey, [coldkey]) or []
+        return [(str(r["hotkey"]), int(r["stake"])) for r in rows
+                if int(r["netuid"]) == netuid and int(r["stake"]) > 0]
+
+    def quote_mint_with_stake(self, netuid, stake_hotkey, hotkey, alpha):
+        b = self.bittensor
+        intent = b.MintGammaWithStake(netuid, hotkey, b.rao(alpha, netuid), origin_hotkey_ss58=stake_hotkey)
+        try:
+            plan = self.client.plan(intent, self._viewer)
+        except Exception as exc:  # the chain's reason, e.g. the stake is locked
+            raise FundingError(f"the chain refuses this burn: {exc}") from exc
+        if getattr(plan, "violations", None):
+            raise FundingError("the chain refuses this burn: " + "; ".join(map(str, plan.violations)))
+        return int(Decimal(plan.preview["gamma"]) * GAMMA)
+
+    def _stake_batch(self, netuid, stake_hotkey, hotkey, alpha, min_out, dest, units):
+        c, compose = self.calls, self.client.compose
+        return c.Utility.batch_all(calls=[
+            compose(c.SubtensorModule.mint_gamma_with_stake(origin_hotkey=stake_hotkey, destination_hotkey=hotkey,
+                                                            netuid=netuid, alpha_amount=alpha,
+                                                            min_amount_out=min_out, daily_spend_cap=None)),
+            compose(c.SubtensorModule.transfer_gamma(destination_coldkey=dest, origin_hotkey=hotkey,
+                                                     destination_hotkey=None, netuid=netuid, amount=units)),
+        ])
+
+    def mint_with_stake_and_send_fee(self, coldkey, netuid, stake_hotkey, hotkey, alpha, dest, units):
+        # As for mint_and_send_fee: the preview serves only for the fee.
+        b = self.bittensor
+        batch = b.Batch([b.MintGammaWithStake(netuid, hotkey, b.rao(alpha, netuid), origin_hotkey_ss58=stake_hotkey),
+                         b.TransferGamma(netuid, dest, str(Decimal(units) / GAMMA), origin_hotkey_ss58=hotkey)])
+        pf = self.client.preflight(batch, self._viewer, shielded=False)
+        fee = pf.estimated_fee.rao if pf.estimated_fee is not None else RAO // 1000
+        return int(fee * 2)  # MEV shield carrier and headroom
+
+    def mint_with_stake_and_send(self, wallet, netuid, stake_hotkey, hotkey, alpha, min_out, dest, units, shielded):
+        call = self._stake_batch(netuid, stake_hotkey, hotkey, alpha, min_out, dest, units)
+        return self._sent(self.client.submit_call(call, wallet, shielded=shielded))
 
     @staticmethod
     def _sent(result) -> Sent:

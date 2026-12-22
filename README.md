@@ -59,7 +59,8 @@ udcli auth login                      # optional: save an API key from unidroid.
 udcli auth hf set                     # read-only HF token for validators
 udcli account balance                 # your balance, in USD
 udcli account deposit                 # your deposit addresses: TAO and gamma, USDC on Base
-udcli account fund --gamma 25 --wallet miner --hotkey gamma   # mint $25 of SN131 gamma with TAO and send it
+udcli account fund --gamma 25 --wallet miner --hotkey gamma   # mint $25 of SN131 gamma (burns SN131 alpha stake if it covers it, else TAO) and send it
+udcli account fund --gamma 25 --pay-with tao --wallet miner --hotkey gamma   # the same, always with TAO
 udcli account fund --tao 0.5 --wallet miner                   # or send TAO (credited at its block's TAO/USD rate)
 udcli account deposits                # each transfer and whether it is credited
 
@@ -114,11 +115,16 @@ credited, about a minute after the block is final.
 
 - **TAO**: send from any wallet or exchange, or `udcli account fund --tao <TAO>`. Credited at the TAO/USD rate of
   the transfer's block.
-- **SN131 gamma**: `udcli account fund --gamma <USD>` mints gamma with your TAO into your own gamma deposit at
-  `--hotkey`, and sends exactly `<USD>` gamma (1 gamma = $1) to your Unidroid address, in one transaction. If the
-  mint gives less than that plus 0.1 gamma (the price moved more than `--max-slippage`, 2% by default), nothing
-  happens. The rest of the minted gamma stays in your deposit: send it later with `--gamma <USD> --from-deposit`.
-  The mint goes through the MEV shield unless `--no-shield`.
+- **SN131 gamma**: `udcli account fund --gamma <USD>` mints gamma into your own gamma deposit at `--hotkey`, and
+  sends exactly `<USD>` gamma (1 gamma = $1) to your Unidroid address, in one transaction. If the mint gives less
+  than that plus 0.1 gamma (the price moved more than `--max-slippage`, 2% by default), nothing happens. The rest
+  of the minted gamma stays in your deposit: send it later with `--gamma <USD> --from-deposit`. The mint goes
+  through the MEV shield unless `--no-shield`. It is minted one of two ways (`--pay-with`):
+  - **alpha**: burns SN131 alpha your coldkey has staked, from one hotkey: `--stake-hotkey <SS58>`, or else the
+    largest position. The burned stake is destroyed, not unstaked. The network fee is still paid in TAO.
+  - **tao**: buys SN131 alpha with your TAO and burns it.
+  - **auto** (the default): alpha when the stake position covers the amount, else TAO. The preview says which,
+    and nothing is signed before you confirm.
 - **USDC on Base** only: send from any wallet or exchange to your Base address.
 
 `fund` signs on this machine with your Bittensor wallet (it asks for the coldkey password). It keeps a journal in

@@ -11,7 +11,7 @@ from .. import funding, wallet
 from .._common import YES, Table, api, confirm, console, emit_json, group, local_time, money
 from ..http import Api
 
-app = group("Balance, adding funds (TAO, gamma, USDC) and the ledger.")
+app = group("Balance, adding funds (TAO, SN131 gamma from alpha or TAO, USDC) and the ledger.")
 
 NETWORKS = {"bittensor": "Bittensor", "base": "Base (chain 8453)"}
 
@@ -79,11 +79,42 @@ def account_deposits(as_json: bool = typer.Option(False, "--json")) -> None:
     console.print(table)
 
 
-@app.command("fund")
+FUND_HELP = (
+    "Add funds from your own Bittensor wallet (TAO, or SN131 gamma minted from alpha or TAO), signed here."
+    "\n\n"
+    "--gamma USD mints SN131 gamma and sends exactly USD gamma (1 gamma = $1) to your Unidroid address in one "
+    "transaction: if the transfer would fail, the mint is undone too. Any gamma minted beyond it stays in your own "
+    "deposit at --hotkey; send it later with --gamma USD --from-deposit."
+    "\n\n"
+    "The gamma is minted one of two ways (--pay-with). alpha: burns SN131 alpha your coldkey has staked, from "
+    "--stake-hotkey or else your largest stake position; the stake is destroyed, not unstaked. tao: buys the alpha "
+    "with TAO and burns it. auto, the default: alpha when that stake position covers the amount, else TAO. The "
+    "preview says which, and nothing is signed before you confirm. The network fee is paid in TAO either way."
+    "\n\n"
+    "Examples:"
+    "\n\n"
+    "udcli account fund --gamma 25 --wallet miner --hotkey gamma"
+    "\n\n"
+    "udcli account fund --gamma 25 --pay-with tao --wallet miner --hotkey gamma"
+    "\n\n"
+    "udcli account fund --gamma 25 --pay-with alpha --stake-hotkey 5F... --wallet miner --hotkey gamma"
+    "\n\n"
+    "udcli account fund --tao 0.5 --wallet miner"
+)
+
+
+@app.command("fund", help=FUND_HELP,
+             short_help="Add funds from your Bittensor wallet: TAO, or gamma minted from SN131 alpha or TAO.")
 def account_fund(
     gamma: Optional[str] = typer.Option(None, "--gamma", metavar="USD",
-                                        help="Mint subnet 131 gamma with your TAO and send this many dollars of it."),
+                                        help="Mint subnet 131 gamma (from your alpha stake or TAO, see --pay-with) and send this many dollars of it."),
     tao_amount: Optional[str] = typer.Option(None, "--tao", metavar="TAO", help="Send this much TAO."),
+    pay_with: str = typer.Option("auto", "--pay-with", metavar="auto|alpha|tao",
+                                 help="--gamma: burn your subnet 131 alpha stake, or mint with TAO. auto: alpha when "
+                                      "one stake position covers the amount, else TAO."),
+    stake_hotkey: Optional[str] = typer.Option(None, "--stake-hotkey", metavar="SS58",
+                                               help="--gamma with alpha: the hotkey whose stake is burned "
+                                                    "(default: the largest position)."),
     from_deposit: bool = typer.Option(False, "--from-deposit",
                                       help="With --gamma: send gamma already in your deposit at --hotkey, no mint."),
     wallet_name: str = typer.Option("default", "--wallet", help="Bittensor wallet name (its coldkey pays)."),
@@ -99,12 +130,6 @@ def account_fund(
                                         help="Clear an earlier payment whose outcome you have checked."),
     yes: bool = YES,
 ) -> None:
-    """Add funds from your own Bittensor wallet, signed on this machine.
-
-    --gamma USD mints gamma with TAO and sends exactly USD gamma (1 gamma = $1) in one transaction: if the
-    transfer would fail, the mint is undone too. Any gamma minted beyond it stays in your own deposit at
-    --hotkey; send it later with --gamma <USD> --from-deposit.
-    """
     if forget_pending:
         n = funding.forget_pending()
         console.print(f"Cleared {n} payment(s) with an unknown outcome." if n else "No payment is pending.")
@@ -113,16 +138,23 @@ def account_fund(
         raise typer.BadParameter("Pass --gamma <USD> or --tao <TAO>.")
     if from_deposit and gamma is None:
         raise typer.BadParameter("--from-deposit goes with --gamma.")
+    if pay_with not in ("auto", "alpha", "tao"):
+        raise typer.BadParameter("--pay-with is auto, alpha or tao.")
+    if (pay_with != "auto" or stake_hotkey) and (gamma is None or from_deposit):
+        raise typer.BadParameter("--pay-with and --stake-hotkey go with --gamma, when it mints.")
+    if stake_hotkey and pay_with == "tao":
+        raise typer.BadParameter("--stake-hotkey burns alpha: it does not go with --pay-with tao.")
     try:
         _fund(api(), gamma=gamma, tao_amount=tao_amount, from_deposit=from_deposit, wallet_name=wallet_name,
               hotkey_name=hotkey, wallet_path=wallet_path, network=network, max_slippage=max_slippage,
-              shielded=not no_shield, wait=wait, yes=yes)
+              shielded=not no_shield, wait=wait, yes=yes, pay_with=pay_with, stake_hotkey=stake_hotkey)
     except funding.FundingError as exc:
         raise wallet.WalletError(str(exc)) from None
 
 
 def _fund(client: Api, *, gamma, tao_amount, from_deposit, wallet_name, hotkey_name, wallet_path, network,
-          max_slippage, shielded, wait, yes, chain: funding.Chain | None = None) -> None:
+          max_slippage, shielded, wait, yes, pay_with="auto", stake_hotkey=None,
+          chain: funding.Chain | None = None) -> None:
     from decimal import Decimal, InvalidOperation
 
     info = client.get("/v1/account/deposit-info")
@@ -177,20 +209,50 @@ def _fund(client: Api, *, gamma, tao_amount, from_deposit, wallet_name, hotkey_n
             slippage = Decimal(max_slippage)
         except InvalidOperation:
             raise funding.FundingError("--max-slippage is a fraction, e.g. 0.02") from None
-        plan = funding.plan_gamma(chain, coldkey=coldkey, hotkey=hot, netuid=netuid, dest=dest, usd=usd,
-                                  slippage=slippage)
-        console.print(
-            f"Mint gamma with [bold]{funding.fmt_tao(plan.rao)}[/bold] (quote: {funding.fmt_gamma(plan.quoted)}) into "
-            f"your deposit at {hot},\n"
-            f"  then send [bold]{funding.fmt_gamma(plan.units)}[/bold] = ${usd} to your Unidroid deposit address {dest}.\n"
-            f"  One transaction: if the mint gives less than {funding.fmt_gamma(plan.min_out)}, nothing happens.\n"
-            f"  About {funding.fmt_gamma(plan.leftover)} stays in your deposit (send it later with --from-deposit).\n"
-            f"  Network fee: up to {funding.fmt_tao(plan.fee)}.", highlight=False)
+        args = {"coldkey": coldkey, "hotkey": hot, "netuid": netuid, "dest": dest, "usd": usd, "slippage": slippage}
+        plan = None
+        if pay_with in ("auto", "alpha"):
+            try:
+                plan = funding.plan_gamma_from_stake(chain, stake_hotkey=stake_hotkey, **args)
+            except funding.FundingError as exc:
+                if pay_with == "alpha":
+                    raise
+                if not isinstance(exc, funding.NoAlpha):
+                    console.print(f"[yellow]Not burning alpha: {exc}.[/yellow] Minting with TAO instead.",
+                                  highlight=False)
+        if plan is None:
+            plan = funding.plan_gamma(chain, **args)
+        if plan.source == "alpha":
+            console.print(
+                f"Burn [bold]{funding.fmt_alpha(plan.amount)}[/bold] of your subnet {netuid} stake on "
+                f"{plan.stake_hotkey} (it holds {funding.fmt_alpha(plan.staked)}; quote: "
+                f"{funding.fmt_gamma(plan.quoted)}) into your gamma deposit at {hot},\n"
+                f"  then send [bold]{funding.fmt_gamma(plan.units)}[/bold] = ${usd} to your Unidroid deposit address "
+                f"{dest}.\n"
+                "  The burned stake is destroyed, not unstaked. To mint with TAO instead: --pay-with tao.\n"
+                f"  One transaction: if the burn gives less than {funding.fmt_gamma(plan.min_out)}, nothing happens.\n"
+                f"  About {funding.fmt_gamma(plan.leftover)} stays in your deposit (send it later with --from-deposit).\n"
+                f"  Network fee: up to {funding.fmt_tao(plan.fee)}.", highlight=False)
+        else:
+            console.print(
+                f"Mint gamma with [bold]{funding.fmt_tao(plan.amount)}[/bold] (quote: {funding.fmt_gamma(plan.quoted)}) "
+                f"into your deposit at {hot},\n"
+                f"  then send [bold]{funding.fmt_gamma(plan.units)}[/bold] = ${usd} to your Unidroid deposit address "
+                f"{dest}.\n"
+                f"  One transaction: if the mint gives less than {funding.fmt_gamma(plan.min_out)}, nothing happens.\n"
+                f"  About {funding.fmt_gamma(plan.leftover)} stays in your deposit (send it later with --from-deposit).\n"
+                f"  Network fee: up to {funding.fmt_tao(plan.fee)}.", highlight=False)
         confirm("Sign and send?", yes)
         funding.unlock(w)
-        pid = funding.begin_payment("gamma", dest, {"units": plan.units, "rao": plan.rao, "network": net})
-        sent = funding.submit(pid, lambda: chain.mint_and_send(w, netuid, hot, plan.rao, plan.min_out, dest,
-                                                               plan.units, shielded))
+        if plan.source == "alpha":
+            pid = funding.begin_payment("gamma", dest, {"units": plan.units, "alpha": plan.amount,
+                                                        "stake_hotkey": plan.stake_hotkey, "network": net})
+            sent = funding.submit(pid, lambda: chain.mint_with_stake_and_send(
+                w, netuid, plan.stake_hotkey, hot, plan.amount, plan.min_out, dest, plan.units, shielded))
+        else:
+            pid = funding.begin_payment("gamma", dest, {"units": plan.units, "rao": plan.amount, "network": net})
+            sent = funding.submit(pid, lambda: chain.mint_and_send(w, netuid, hot, plan.amount, plan.min_out, dest,
+                                                                   plan.units, shielded))
         units = plan.units
     _report(client, sent, asset["asset"], str(Decimal(units) / funding.GAMMA), started, wait)
 

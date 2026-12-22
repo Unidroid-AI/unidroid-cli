@@ -14,16 +14,33 @@ COLD, HOT, DEST, OTHER = "5Cold", "5Hot", "5Dest", "5Other"
 
 
 class FakeChain:
-    """1 TAO mints ``rate`` gamma, less a price impact that grows with the size of the mint."""
+    """1 TAO mints ``rate`` gamma, less a price impact that grows with the size of the mint; burning 1 alpha of
+    stake mints ``alpha_rate`` gamma. ``stake`` maps hotkeys to the coldkey's subnet 131 alpha on them."""
 
-    def __init__(self, rate: int = 160, free: int = 10 * RAO, deposit=(None, 0), impact: float = 0.01):
+    def __init__(self, rate: int = 160, free: int = 10 * RAO, deposit=(None, 0), impact: float = 0.01,
+                 stake: dict | None = None, alpha_rate: float = 0.5):
         self.rate, self.free, self.dep, self.impact = rate, free, deposit, impact
+        self.stake, self.alpha_rate = dict(stake or {}), alpha_rate
         self.sent: list[tuple] = []
         self.result = Sent(ok=True, extrinsic="100-2", block=100, message="")
 
     def quote_mint(self, netuid, hotkey, rao):
         tao = rao / RAO
         return int(tao * self.rate * (1 - self.impact * tao) * GAMMA)
+
+    def stakes(self, coldkey, netuid):
+        return list(self.stake.items())
+
+    def quote_mint_with_stake(self, netuid, stake_hotkey, hotkey, alpha):
+        alpha = min(alpha, self.stake.get(stake_hotkey, 0))  # the chain burns at most the stake held
+        return int(alpha * self.alpha_rate)
+
+    def mint_with_stake_and_send_fee(self, coldkey, netuid, stake_hotkey, hotkey, alpha, dest, units):
+        return RAO // 1000
+
+    def mint_with_stake_and_send(self, wallet, netuid, stake_hotkey, hotkey, alpha, min_out, dest, units, shielded):
+        self.sent.append(("burn_and_send", stake_hotkey, alpha, min_out, dest, units, shielded))
+        return self.result
 
     def deposit(self, netuid, hotkey):
         return self.dep
@@ -91,6 +108,53 @@ def test_refusals():
 def test_an_existing_deposit_of_ones_own_is_used():
     p = plan(FakeChain(deposit=(COLD, 3 * GAMMA)))
     assert p.leftover >= 3 * GAMMA + MIN_GAMMA
+
+
+def burn_plan(chain, usd="25", slippage="0.02", **kw):
+    args = {"coldkey": COLD, "hotkey": HOT, "netuid": 131, "dest": DEST, "usd": Decimal(usd),
+            "slippage": Decimal(slippage), **kw}
+    return funding.plan_gamma_from_stake(chain, **args)
+
+
+@pytest.mark.parametrize("usd", ["0.1", "1", "25", "199.99"])
+@pytest.mark.parametrize("slippage", ["0.005", "0.02", "0.1"])
+def test_the_burn_covers_the_transfer_even_at_full_slippage(usd, slippage):
+    chain = FakeChain(stake={"5Val": 1000 * RAO})
+    p = burn_plan(chain, usd, slippage)
+    assert p.source == "alpha" and p.stake_hotkey == "5Val" and p.staked == 1000 * RAO
+    assert p.units == int(Decimal(usd) * GAMMA) and p.min_out == p.units + MIN_GAMMA
+    assert p.quoted * (1 - Decimal(slippage)) >= p.min_out
+    assert p.leftover >= MIN_GAMMA
+    assert p.amount <= p.staked
+    assert p.quoted * (1 - Decimal(slippage)) <= p.min_out * Decimal("1.01")  # does not burn more than it needs
+
+
+def test_the_burn_takes_the_largest_stake_or_the_one_named():
+    # $25 at 0.5 gamma per alpha needs about 51.3 alpha.
+    stake = {"5Small": 40 * RAO, "5Big": 500 * RAO, "5Mid": 60 * RAO}
+    assert burn_plan(FakeChain(stake=stake)).stake_hotkey == "5Big"
+    assert burn_plan(FakeChain(stake=stake), stake_hotkey="5Mid").stake_hotkey == "5Mid"
+    with pytest.raises(FundingError, match="40 alpha staked on 5Small does not cover"):
+        burn_plan(FakeChain(stake=stake), stake_hotkey="5Small")
+
+    # All of a position that just covers it: the burn is capped at the stake held.
+    exact = int((25 * GAMMA + MIN_GAMMA) / Decimal("0.98") / Decimal("0.5")) + RAO // 1000
+    p = burn_plan(FakeChain(stake={"5Val": exact}))
+    assert p.amount <= exact and p.quoted * Decimal("0.98") >= p.min_out
+
+
+def test_burn_refusals():
+    with pytest.raises(funding.NoAlpha):
+        burn_plan(FakeChain())
+    with pytest.raises(funding.NoAlpha, match="5Gone"):
+        burn_plan(FakeChain(stake={"5Val": 500 * RAO}), stake_hotkey="5Gone")
+    with pytest.raises(FundingError, match="does not cover") as err:
+        burn_plan(FakeChain(stake={"5A": 40 * RAO, "5B": 40 * RAO}))  # 80 alpha in all, but split
+    assert not isinstance(err.value, funding.NoAlpha)
+    with pytest.raises(FundingError, match="network fee"):
+        burn_plan(FakeChain(stake={"5Val": 500 * RAO}, free=RAO // 10_000))  # the fee is still paid in TAO
+    with pytest.raises(FundingError, match="another coldkey"):
+        burn_plan(FakeChain(stake={"5Val": 500 * RAO}, deposit=(OTHER, GAMMA)))
 
 
 def test_sending_from_the_deposit_follows_the_chain_rules():
@@ -215,6 +279,47 @@ def test_fund_gamma_end_to_end(funded_backend):
     assert "Cleared 1" in run("account", "fund", "--forget-pending").output
     run("account", "fund", "--gamma", "1", "--yes", "--wait", "0")
     assert len(chain.sent) == 5
+
+
+def test_fund_gamma_burns_alpha_when_it_covers_it(funded_backend):
+    client, chain = funded_backend
+    user = signup(client, "staker@x.test")
+    run("auth", "login", "--key", api_key(client, user["token"]))
+    info = client.get("/v1/account/deposit-info", headers={"Authorization": f"Bearer {user['token']}"}).json()
+    dest = next(a["address"] for a in info["assets"] if a["asset"].startswith("GAMMA"))
+
+    # Alpha staked: auto burns it, from the largest position.
+    chain.stake = {"5Val": 500 * RAO, "5Small": 10 * RAO}
+    out = run("account", "fund", "--gamma", "25", "--yes", "--wait", "0").output
+    [(kind, stake_hot, alpha, min_out, to, units, shielded)] = chain.sent
+    assert kind == "burn_and_send" and stake_hot == "5Val" and to == dest
+    assert units == 25 * GAMMA and min_out == units + MIN_GAMMA and 0 < alpha <= 500 * RAO and shielded
+    assert "Burn" in out and "destroyed, not unstaked" in out and "Sent" in out
+
+    # --pay-with tao keeps the stake.
+    run("account", "fund", "--gamma", "25", "--pay-with", "tao", "--yes", "--wait", "0")
+    assert chain.sent[-1][0] == "mint_and_send"
+
+    # --stake-hotkey picks the position; one that cannot cover it falls back to TAO under auto, with a note,
+    out = run("account", "fund", "--gamma", "25", "--stake-hotkey", "5Small", "--yes", "--wait", "0").output
+    assert chain.sent[-1][0] == "mint_and_send" and "Not burning alpha" in out and "with TAO instead" in out
+    # and is refused under --pay-with alpha, with nothing sent.
+    n = len(chain.sent)
+    out = run("account", "fund", "--gamma", "25", "--pay-with", "alpha", "--stake-hotkey", "5Small", "--yes",
+              "--wait", "0", ok=False)
+    assert out.exit_code == 1 and "does not cover" in str(out.exception) and len(chain.sent) == n
+
+    # No alpha: auto mints with TAO without a note, and --pay-with alpha says why it cannot.
+    chain.stake = {}
+    out = run("account", "fund", "--gamma", "25", "--yes", "--wait", "0").output
+    assert chain.sent[-1][0] == "mint_and_send" and "Not burning alpha" not in out
+    out = run("account", "fund", "--gamma", "25", "--pay-with", "alpha", "--yes", "--wait", "0", ok=False)
+    assert "no subnet 131 stake" in str(out.exception)
+
+    with pytest.raises(AssertionError):
+        run("account", "fund", "--tao", "1", "--pay-with", "alpha", "--yes")  # --pay-with is for --gamma
+    with pytest.raises(AssertionError):
+        run("account", "fund", "--gamma", "5", "--pay-with", "tao", "--stake-hotkey", "5Val", "--yes")
 
 
 def test_fund_under_the_minimum_asks_first(funded_backend):
