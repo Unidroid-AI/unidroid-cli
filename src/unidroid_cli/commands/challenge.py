@@ -6,7 +6,7 @@ from typing import Optional
 
 import typer
 
-from .._common import Table, api, console, emit_json, group, local_time, tao
+from .._common import Table, api, console, emit_json, group, local_time, money
 from ..axes import AXES, board_table, level_names
 
 app = group("Browse challenges and leaderboards.")
@@ -22,7 +22,7 @@ def challenge_list(all_: bool = typer.Option(False, "--all", help="Include upcom
     table = Table("id", "name", "status", "brain", "robot", "period", "uploads close", "fee")
     for c in rows:
         table.add_row(c["id"], c["name"], c.get("status", ""), brain_label(c.get("brain")),
-                      robots_label(c.get("robots")), c["current_period"], local_time(c["eval_start"]), tao(c["fee_rao"]))
+                      robots_label(c.get("robots")), c["current_period"], local_time(c["eval_start"]), money(c.get("fee"), c.get("fee_rao")))
     console.print(table)
 
 
@@ -63,9 +63,10 @@ def challenge_show(challenge_id: str, as_json: bool = typer.Option(False, "--jso
     for f in ("contest_start", "eval_start", "review_start", "reward_start", "reward_end"):
         console.print(f"  {f:<14} {local_time(c[f])}")
     fee = c.get("fee_schedule") or {}
-    fee_line = f"  fee           {tao(c['fee_rao'])} for your next upload"
+    fee_line = f"  fee           {money(c.get('fee'), c.get('fee_rao'))} for your next upload"
     if fee:
-        fee_line += (f" (base {tao(fee['base_rao'])}, max {tao(fee['max_rao'])}, "
+        fee_line += (f" (base {money(fee.get('base'), fee.get('base_rao'))}, "
+                     f"max {money(fee.get('max'), fee.get('max_rao'))}, "
                      f"back to base {fee['decay_hours']:g}h after your last upload to this challenge)")
     console.print(f"{fee_line}; podium split {c['podium_split']}")
     if c.get("test_mode"):

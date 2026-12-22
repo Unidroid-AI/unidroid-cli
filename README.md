@@ -22,7 +22,8 @@ Submit robot brains to Unidroid challenges, manage your account, and use BenchHu
 
 ```bash
 pip install unidroid-cli            # core
-pip install "unidroid-cli[wallet]"  # needed for submission submit and account coldkey register
+pip install "unidroid-cli[wallet]"  # needed for submission submit
+pip install "unidroid-cli[fund]"    # needed for account fund (signs TAO and gamma transfers with your wallet)
 ```
 
 | Env var | Default |
@@ -44,7 +45,7 @@ ask first; pass `--yes` / `-y` to skip.
 | Group | Commands | For |
 |---|---|---|
 | `auth` | `login`, `logout`, `whoami`, `keys`, `hf` | Identity, API keys, Hugging Face read token |
-| `account` | `balance`, `ledger`, `claim`, `coldkey` | Balance, TAO deposits, coldkeys |
+| `account` | `balance`, `deposit`, `deposits`, `fund`, `ledger` | USD balance, adding funds (TAO, SN131 gamma, USDC on Base) |
 | `challenge` | `list`, `show`, `leaderboard` | Browsing challenges |
 | `submission` | `init`, `hash`, `push`, `check`, `submit`, `resume`, `list`, `show` | Your entries |
 | `bench` | `list`, `info`, `download`, `check`, `upload`, `link`, `status`, `cache` | BenchHub benchmarks |
@@ -56,9 +57,11 @@ ask first; pass `--yes` / `-y` to skip.
 ```bash
 udcli auth login                      # optional: save an API key from unidroid.ai/account/api-keys
 udcli auth hf set                     # read-only HF token for validators
-udcli account coldkey register --wallet miner
-udcli account balance                 # shows the address to send TAO to
-udcli account claim 9092713-0006      # after sending TAO: extrinsic id from the explorer
+udcli account balance                 # your balance, in USD
+udcli account deposit                 # your deposit addresses: TAO and gamma, USDC on Base
+udcli account fund --gamma 25 --wallet miner --hotkey gamma   # mint $25 of SN131 gamma with TAO and send it
+udcli account fund --tao 0.5 --wallet miner                   # or send TAO (credited at its block's TAO/USD rate)
+udcli account deposits                # each transfer and whether it is credited
 
 udcli challenge list
 udcli submission init --brain pi0.5-v0 --path ./my-submission   # or gr00t-n17-v0, flux3-action-v0
@@ -102,6 +105,25 @@ Review ends, or you're disqualified. Winners are copied to Unidroid's HF org bef
 Validators download with the read token from `udcli auth hf set`; it must belong to the repo owner and be unable to
 write. OS junk (`.DS_Store`, `Thumbs.db`), swap and backup files, `.cache/`, `.git/` and `__pycache__/` are never
 hashed or uploaded; other dot files under `weights/` are refused.
+
+## Adding funds
+
+One balance, in US dollars, pays submission fees and dataset purchases. `udcli account deposit` shows your own
+deposit addresses (permanent, yours only). No wallet is linked to your account: whatever reaches your address is
+credited, about a minute after the block is final.
+
+- **TAO**: send from any wallet or exchange, or `udcli account fund --tao <TAO>`. Credited at the TAO/USD rate of
+  the transfer's block.
+- **SN131 gamma**: `udcli account fund --gamma <USD>` mints gamma with your TAO into your own gamma deposit at
+  `--hotkey`, and sends exactly `<USD>` gamma (1 gamma = $1) to your Unidroid address, in one transaction. If the
+  mint gives less than that plus 0.1 gamma (the price moved more than `--max-slippage`, 2% by default), nothing
+  happens. The rest of the minted gamma stays in your deposit: send it later with `--gamma <USD> --from-deposit`.
+  The mint goes through the MEV shield unless `--no-shield`.
+- **USDC on Base** only: send from any wallet or exchange to your Base address.
+
+`fund` signs on this machine with your Bittensor wallet (it asks for the coldkey password). It keeps a journal in
+`~/.unidroid/payments.jsonl` and builds no new payment while an earlier one's outcome is unknown: check
+`udcli account deposits` and your wallet, then `udcli account fund --forget-pending`.
 
 ## Validators
 

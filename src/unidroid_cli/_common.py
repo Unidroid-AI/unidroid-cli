@@ -76,6 +76,29 @@ def tao(rao: int) -> str:
     return f"{rao / TAO:.4f} TAO"
 
 
+USD = 1_000_000
+SCALE = {"TAO": TAO, "USD": USD}
+
+
+def money(view: dict | None, rao: int | None = None) -> str:
+    """An amount as the server formats it ("$12.34"); older servers send only rao."""
+    if isinstance(view, dict) and view.get("display"):
+        return view["display"]
+    return tao(rao or 0)
+
+
+def amount(view: dict | None, rao: int | None = None) -> int:
+    """Base units of an amount view (micro-dollars after the USD cutover), or the rao an older server sent."""
+    if isinstance(view, dict) and "amount" in view:
+        return int(view["amount"])
+    return int(rao or 0)
+
+
+def balance_unit(client: Api) -> str:
+    """TAO before the platform's USD cutover, USD after: prices and fees are typed in it."""
+    return client.get("/v1/account/balance").get("unit") or "TAO"
+
+
 def local_time(iso: str | None) -> str:
     if not iso:
         return "-"

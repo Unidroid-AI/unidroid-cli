@@ -20,6 +20,8 @@ dependencies = [
 [project.optional-dependencies]
 # Needed for `submission submit` and `account coldkey register` (hotkey/coldkey signing).
 wallet = ["bittensor-wallet>=4.0"]
+# Needed for `account fund` (signs TAO and gamma transfers with your wallet).
+fund = ["bittensor>=11.3.16,<12"]
 dev = ["pytest>=8", "py-sr25519-bindings>=0.2", "ruff>=0.4"]
 
 [project.scripts]
