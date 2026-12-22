@@ -225,7 +225,6 @@ def requests_seen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.mark.parametrize("args", [
-    ["account", "coldkey", "remove", "5Abc"],
     ["auth", "keys", "delete", "7"],
     ["dataset", "discard", "robot-demo"],
     ["dataset", "archive", "robot-demo"],

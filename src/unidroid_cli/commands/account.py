@@ -4,17 +4,14 @@ from __future__ import annotations
 
 import time
 from typing import Optional
-from urllib.parse import quote
 
 import typer
 
-from .. import funding, protocol, wallet
-from .._common import YES, Table, api, confirm, console, emit_json, group, local_time, money, tao
+from .. import funding, wallet
+from .._common import YES, Table, api, confirm, console, emit_json, group, local_time, money
 from ..http import Api
 
 app = group("Balance, adding funds (TAO, gamma, USDC) and the ledger.")
-coldkey_app = group("Old claim flow, before the USD balance: coldkeys whose transfers credit your balance.")
-app.add_typer(coldkey_app, name="coldkey", hidden=True)
 
 NETWORKS = {"bittensor": "Bittensor", "base": "Base (chain 8453)"}
 
@@ -31,25 +28,8 @@ def account_balance(as_json: bool = typer.Option(False, "--json")) -> None:
     data = api().get("/v1/account/balance")
     if as_json:
         return emit_json(data)
-    console.print(f"Balance: [bold]{money(data.get('balance'), data.get('balance_rao'))}[/bold]")
-    if data.get("unit", "TAO") != "TAO":
-        console.print("Add funds with TAO, subnet 131 gamma or USDC on Base: [bold]udcli account deposit[/bold]")
-        return
-    if not data.get("deposit_available"):
-        console.print("Deposits are currently unavailable.")
-        return
-    console.print(f"Network: {data.get('network')}")
-    console.print(f"Send TAO to: [bold]{data['platform_address']}[/bold]")
-    if data.get("coldkeys"):
-        console.print("From (registered coldkeys):")
-        for ck in data["coldkeys"]:
-            console.print(f"  {ck}")
-    else:
-        console.print("Register a coldkey first: [bold]udcli account coldkey register --wallet <name>[/bold]")
-    for tier in data.get("bonus_tiers") or []:
-        console.print(f"Bonus: deposit ≥ {tier['min_tao']} TAO → {tier['multiplier']}x credit")
-    console.print("Then claim with the extrinsic id:")
-    console.print("  udcli account claim <block-index>     # e.g. 9092713-0006")
+    console.print(f"Balance: [bold]{money(data.get('balance'))}[/bold]")
+    console.print("Add funds with TAO, subnet 131 gamma or USDC on Base: [bold]udcli account deposit[/bold]")
 
 
 @app.command("deposit")
@@ -142,7 +122,7 @@ def _fund(client: Api, *, gamma, tao_amount, from_deposit, wallet_name, hotkey_n
     if asset.get("mode") == "record":
         console.print("[yellow]Test mode: this deposit is recorded, not credited to your balance.[/yellow]")
     dest = asset["address"]
-    net = network or client.get("/v1/account/balance").get("network") or "finney"
+    net = network or client.get("/v1/platform").get("network") or "finney"
     w = funding.load_wallet(wallet_name, hotkey_name, wallet_path)
     coldkey, hot = funding.wallet_addresses(w)
     chain = chain or funding.SdkChain(net, coldkey)
@@ -211,7 +191,7 @@ def _report(client: Api, sent: funding.Sent, asset: str, amount: str, started: f
     elif row["status"] == "credited":
         bal = client.get("/v1/account/balance")
         console.print(f"[green]Credited {row['credited']['display']}[/green]. "
-                      f"Balance: [bold]{money(bal.get('balance'), bal.get('balance_rao'))}[/bold]")
+                      f"Balance: [bold]{money(bal.get('balance'))}[/bold]")
     else:
         console.print(f"Received: {row['status_text']}.")
 
@@ -224,73 +204,6 @@ def account_ledger(as_json: bool = typer.Option(False, "--json")) -> None:
         return emit_json(rows)
     table = Table("time", "kind", "amount", "balance after", "note")
     for r in rows:
-        table.add_row(local_time(r["created_at"]), r["kind"], money(r.get("amount"), r.get("amount_rao")),
-                      money(r.get("balance_after"), r.get("balance_after_rao")), r["note"])
+        table.add_row(local_time(r["created_at"]), r["kind"], money(r.get("amount")),
+                      money(r.get("balance_after")), r["note"])
     console.print(table)
-
-
-@app.command("claim", hidden=True)
-def account_claim(reference: str = typer.Argument(..., help="Extrinsic id, e.g. 9092713-0006.")) -> None:
-    """Old claim flow: credit one transfer from your coldkey to the platform address by extrinsic id."""
-    data = api().post("/v1/account/deposits/claim", json={"reference": reference})
-    _print_deposit_result(data)
-
-
-def _print_deposit_result(data: dict) -> None:
-    if data.get("confirmed"):
-        msg = f"Credited {tao(data['credited_rao'])} from {data['confirmed']} transfer(s)"
-        if data.get("bonus_rao"):
-            msg += f" (incl. {tao(data['bonus_rao'])} bonus)"
-        console.print(msg)
-    elif data.get("message"):
-        console.print(data["message"])
-    else:
-        console.print("No new deposits found")
-    console.print(f"Balance: [bold]{tao(data['balance_rao'])}[/bold]")
-
-
-# ------------------------------------------------------------------ coldkeys
-
-@coldkey_app.command("list")
-def coldkey_list(as_json: bool = typer.Option(False, "--json")) -> None:
-    """Coldkeys registered to this account."""
-    rows = api().get("/v1/account/coldkeys")
-    if as_json:
-        return emit_json(rows)
-    table = Table("coldkey", "registered")
-    for r in rows:
-        table.add_row(r["coldkey"], local_time(r.get("created_at")))
-    console.print(table)
-
-
-@coldkey_app.command("register")
-def coldkey_register(
-    wallet_name: str = typer.Option(..., "--wallet", help="Bittensor wallet name."),
-    wallet_path: Optional[str] = typer.Option(None, "--wallet-path"),
-) -> None:
-    """Prove ownership of a coldkey (signs a one-time nonce) so its transfers credit your balance."""
-    client = api()
-    signer = wallet.coldkey_signer(wallet_name, wallet_path)
-    nonce = client.get("/v1/account/coldkey/nonce")
-    msg = protocol.coldkey_message(user_id=nonce["user_id"], coldkey=signer.ss58, nonce=nonce["nonce"])
-    client.post("/v1/account/coldkeys", json={"coldkey": signer.ss58, "nonce": nonce["nonce"],
-                                              "signature": signer.sign(msg)})
-    console.print(f"[green]Coldkey {signer.ss58} registered.[/green]")
-
-
-@coldkey_app.command("remove")
-def coldkey_remove(
-    coldkey: Optional[str] = typer.Argument(None, help="SS58 address to unregister."),
-    wallet_name: Optional[str] = typer.Option(None, "--wallet", help="Bittensor wallet; uses its coldkey address."),
-    wallet_path: Optional[str] = typer.Option(None, "--wallet-path"),
-    yes: bool = YES,
-) -> None:
-    """Unregister a coldkey. Later transfers from it no longer credit this account."""
-    if coldkey and wallet_name:
-        raise typer.BadParameter("Pass the SS58 address or --wallet, not both.")
-    ss58 = wallet.coldkey_address(wallet_name, wallet_path) if wallet_name else coldkey
-    if not ss58:
-        raise typer.BadParameter("Pass the coldkey SS58 address, or --wallet.")
-    confirm(f"Unregister coldkey {ss58}? Its later transfers will not credit your balance.", yes)
-    api().delete(f"/v1/account/coldkeys/{quote(ss58, safe='')}")
-    console.print(f"[green]Coldkey {ss58} removed.[/green]")

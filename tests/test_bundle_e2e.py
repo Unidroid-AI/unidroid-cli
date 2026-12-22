@@ -12,7 +12,7 @@ pytest.importorskip("unidroid_backend")
 pytest.importorskip("sr25519")
 
 from test_agent import make_submission  # noqa: E402
-from test_backend_e2e import ADMIN, api_key, backend, iso, make_signer, run, signup, write_bundle  # noqa: E402, F401
+from test_backend_e2e import ADMIN, api_key, backend, credit_usd, iso, make_signer, run, signup, write_bundle  # noqa: E402, F401
 from unidroid_cli import hfrepo, wallet  # noqa: E402
 
 
@@ -36,7 +36,7 @@ def test_submit_bundle_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.M
         "public_eval": "runtime: brain\nbenchmark_env_id: b-pub\nnum_episodes: 1\nbrain:\n  socket_dir: /run/brain\n",
         "private_eval": "runtime: brain\nbenchmark_env_id: b-pub\nnum_episodes: 2\nbrain:\n  socket_dir: /run/brain\n",
         "public_benchmark_id": "b-pub", "private_benchmark_id": "b-pub",
-        "fee_base_rao": 100_000_000, "status": "active", **sched})
+        "fee_base": 100_000, "fee_max": 500_000, "status": "active", **sched})
     assert r.status_code == 200, r.text
 
     miner = signup(client, "m@x.test")
@@ -44,13 +44,10 @@ def test_submit_bundle_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.M
     run("auth", "login", "--key", miner_key)
     hub.tokens["hf_alice_read"] = "alice"
     run("auth", "hf", "set", "--token", "hf_alice_read")
-    coldkey, hotkey = make_signer(), make_signer()
-    monkeypatch.setattr(wallet, "coldkey_signer", lambda name, path=None: coldkey)
+    hotkey = make_signer()
     monkeypatch.setattr(wallet, "hotkey_signer", lambda name, hk, path=None: hotkey)
-    run("account", "coldkey", "register", "--wallet", "miner")
-    set_chain(transfers=[{"ref": "1-1", "sender": coldkey.ss58, "receiver": platform, "amount_rao": 10**9}],
-              registered=[hotkey.ss58])
-    run("account", "claim", "1-1")
+    set_chain(registered=[hotkey.ss58])
+    credit_usd(miner["user"]["id"], 1_000_000, "test-funds:miner")
 
     # The CLI pushes weights/ with the local write token; the fake Hub stands in for huggingface_hub.
     def fake_resolve(repo, revision, token):
@@ -79,7 +76,7 @@ def test_submit_bundle_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.M
 
     out = run("submission", "submit", "--path", str(root), "--hf-repo", "alice/pi05-weights", "--challenge", "pi05-bundle",
               "--yes").output
-    assert "Submitted" in out and "0.1000 TAO" in out and pushes == ["alice/pi05-weights"]
+    assert "Submitted" in out and "$0.10" in out and pushes == ["alice/pi05-weights"]
     subs = json.loads(run("submission", "list", "--json").output)
     assert subs[0]["mode"] == "bundle" and subs[0]["bundle"]["files"] == 3
 

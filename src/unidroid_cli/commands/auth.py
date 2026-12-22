@@ -38,7 +38,7 @@ def logout() -> None:
     console.print("Logged out.")
 
 
-def _print_account(me: dict, coldkeys: list | None = None) -> None:
+def _print_account(me: dict) -> None:
     """Labeled account summary, in the same shape as npcli account whoami."""
     console.print("[bold]Current user[/bold]")
     lines: list[tuple[str, str | None]] = [
@@ -64,30 +64,12 @@ def _print_account(me: dict, coldkeys: list | None = None) -> None:
         console.print("  Validator hotkeys:")
         for hk in hotkeys:
             console.print(f"    {hk}")
-    if coldkeys is not None:
-        if coldkeys:
-            console.print("  Coldkeys:")
-            for row in coldkeys:
-                console.print(f"    {row['coldkey'] if isinstance(row, dict) else row}")
-        else:
-            console.print("  Coldkeys: none")
 
 
 @app.command()
 def whoami() -> None:
     """Show the authenticated account."""
-    client = api()
-    me = client.get("/v1/auth/me")
-    coldkeys = None
-    try:
-        listed = client.get("/v1/account/coldkeys")
-    except ApiError as exc:
-        if exc.status not in (401, 403):
-            raise
-    else:
-        if isinstance(listed, list):
-            coldkeys = listed
-    _print_account(me, coldkeys)
+    _print_account(api().get("/v1/auth/me"))
 
 
 # ------------------------------------------------------------------ API keys

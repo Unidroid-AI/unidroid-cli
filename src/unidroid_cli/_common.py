@@ -15,8 +15,6 @@ STATE: dict = {"api_url": None, "api_key": None}
 
 CONTEXT = {"help_option_names": ["-h", "--help"]}
 
-TAO = 1_000_000_000
-
 
 def _text_width(value: object) -> int:
     text = getattr(value, "plain", None)
@@ -72,31 +70,14 @@ def confirm(question: str, yes: bool) -> None:
         typer.confirm(question, abort=True)
 
 
-def tao(rao: int) -> str:
-    return f"{rao / TAO:.4f} TAO"
+def money(view: dict | None) -> str:
+    """An amount as the server formats it ("$12.34"). An old purchase or fee shows in TAO, its historical unit."""
+    return view["display"] if isinstance(view, dict) and view.get("display") else "-"
 
 
-USD = 1_000_000
-SCALE = {"TAO": TAO, "USD": USD}
-
-
-def money(view: dict | None, rao: int | None = None) -> str:
-    """An amount as the server formats it ("$12.34"); older servers send only rao."""
-    if isinstance(view, dict) and view.get("display"):
-        return view["display"]
-    return tao(rao or 0)
-
-
-def amount(view: dict | None, rao: int | None = None) -> int:
-    """Base units of an amount view (micro-dollars after the USD cutover), or the rao an older server sent."""
-    if isinstance(view, dict) and "amount" in view:
-        return int(view["amount"])
-    return int(rao or 0)
-
-
-def balance_unit(client: Api) -> str:
-    """TAO before the platform's USD cutover, USD after: prices and fees are typed in it."""
-    return client.get("/v1/account/balance").get("unit") or "TAO"
+def amount(view: dict | None) -> int:
+    """Base units of an amount view: micro-dollars."""
+    return int(view["amount"]) if isinstance(view, dict) and "amount" in view else 0
 
 
 def local_time(iso: str | None) -> str:

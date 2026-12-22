@@ -16,7 +16,7 @@ from test_backend_e2e import ADMIN, api_key, backend, run, signup  # noqa: E402,
 
 from unidroid_cli import cli, dataset  # noqa: E402
 
-TAO = 1_000_000_000
+USD = 1_000_000  # micro-dollars
 MIB = 1024 * 1024
 LINK = "https://huggingface.co/datasets/unidroid/robot-demo-sample"
 
@@ -87,7 +87,7 @@ def test_dataset_lifecycle_through_the_cli(backend, tmp_path: Path, monkeypatch:
     run("auth", "logout")
     assert "robot-demo" in run("dataset", "list").output
     info = run("dataset", "info", "robot-demo").output
-    assert "0.5000 TAO" in info and LINK in info and "episodes: 12" in info and "udcli auth login" in info
+    assert "$0.50" in info and LINK in info and "episodes: 12" in info and "udcli auth login" in info
     out = run("dataset", "download", "robot-demo", "--out", str(tmp_path / "dl"), ok=False)
     assert out.exit_code == 1 and "not logged in" in failure(out)
     assert run("dataset", "buy", "robot-demo", "--yes", ok=False).exit_code == 1
@@ -102,10 +102,10 @@ def test_dataset_lifecycle_through_the_cli(backend, tmp_path: Path, monkeypatch:
     from unidroid_backend.services import ledger
 
     with get_sessionmaker()() as db:  # test funds straight through the ledger (adjustments need two admins)
-        ledger.credit_user(db, buyer["user"]["id"], 2 * TAO, kind="adjustment", ref="test-funds:buyer", note="test")
+        ledger.credit_user(db, buyer["user"]["id"], 2 * USD, kind="adjustment", ref="test-funds:buyer", note="test")
         db.commit()
     assert "Bought" in run("dataset", "buy", "robot-demo", "--yes").output
-    assert "1.5000 TAO" in run("account", "balance").output
+    assert "$1.50" in run("account", "balance").output
     assert "already own" in run("dataset", "buy", "robot-demo", "--yes").output
     assert "robot-demo" in run("dataset", "mine").output
 
@@ -138,7 +138,7 @@ def test_dataset_lifecycle_through_the_cli(backend, tmp_path: Path, monkeypatch:
 
     # Prices and archiving.
     login_as(client, admin["token"])
-    assert "2.0000 TAO" in run("dataset", "set-price", "robot-demo", "2").output
+    assert "$2.00" in run("dataset", "set-price", "robot-demo", "2").output
     login_as(client, root["token"])
     assert "archived" in run("dataset", "archive", "robot-demo", "--yes").output
     login_as(client, buyer["token"])
@@ -176,16 +176,17 @@ def test_upload_resumes_after_an_interruption(backend, tmp_path: Path, monkeypat
     monkeypatch.setattr(uploads, "_put_part", real)
     out = run(*args)
     assert "Resuming: 2/3 parts already stored" in out.output and "big-demo: approved" in out.output
-    assert client.get("/v1/datasets/big-demo").json()["price_rao"] == 0
+    assert client.get("/v1/datasets/big-demo").json()["price"]["amount"] == 0
 
 
 def test_price_conversion_and_sizes():
-    assert dataset.tao_to_rao("0.25") == 250_000_000
-    assert dataset.tao_to_rao("1") == TAO
-    assert dataset.tao_to_rao("0.000000001") == 1
-    for bad in ("abc", "-1", "nan", "inf", "0.0000000001"):
+    assert dataset.price_to_micro_usd("0.25") == 250_000
+    assert dataset.price_to_micro_usd("$12.50") == 12_500_000
+    assert dataset.price_to_micro_usd("1") == USD
+    assert dataset.price_to_micro_usd("0") == 0
+    for bad in ("abc", "-1", "nan", "inf", "0.001"):
         with pytest.raises(dataset.DatasetError):
-            dataset.tao_to_rao(bad)
+            dataset.price_to_micro_usd(bad)
     assert dataset.human_size(999) == "999 B" and dataset.human_size(1_500_000) == "1.50 MB"
 
 

@@ -24,8 +24,8 @@ from rich.progress import (
 )
 
 from .. import dataset, dataset_sample, hfrepo
-from .._common import YES, Table, amount, api, balance_unit, confirm, console, emit_json, err, group, local_time, money
-from ..dataset import DatasetError, human_size, price_to_base
+from .._common import YES, Table, amount, api, confirm, console, emit_json, err, group, local_time, money
+from ..dataset import DatasetError, human_size, price_to_micro_usd
 from ..http import ApiError
 
 app = group("Datasets for sale. Anyone can browse; buying and downloading need a login; admins upload.")
@@ -41,12 +41,12 @@ STATE_HELP = {
 }
 
 
-def price_label(view: dict | None, rao: int | None = None) -> str:
-    return "free" if amount(view, rao) == 0 else money(view, rao)
+def price_label(view: dict | None) -> str:
+    return "free" if amount(view) == 0 else money(view)
 
 
 def _price(d: dict) -> str:
-    return price_label(d.get("price"), d.get("price_rao"))
+    return price_label(d.get("price"))
 
 
 def _access_line(d: dict) -> str:
@@ -109,7 +109,7 @@ def dataset_list(q: Optional[str] = typer.Option(None, "--search", "-s", help="t
         return emit_json(page)
     table = Table("id", "name", "robot", "modality", "size", "price", "sold", "you")
     for d in page["items"]:
-        you = "owned" if d["purchased"] else "free" if amount(d.get("price"), d.get("price_rao")) == 0 else "-"
+        you = "owned" if d["purchased"] else "free" if amount(d.get("price")) == 0 else "-"
         table.add_row(d["id"], escape(d["name"]), escape(d["robot_type"] or d["robot"] or "-"),
                       escape(d["modality"] or "-"), human_size(d["size_bytes"]), _price(d),
                       str(d["purchase_count"]), you)
@@ -156,7 +156,7 @@ def dataset_mine(as_json: bool = typer.Option(False, "--json")) -> None:
         return emit_json(rows)
     table = Table("id", "name", "size", "paid", "bought")
     for d in rows:
-        table.add_row(d["id"], escape(d["name"]), human_size(d["size_bytes"]), price_label(d.get("paid"), d.get("paid_rao")),
+        table.add_row(d["id"], escape(d["name"]), human_size(d["size_bytes"]), price_label(d.get("paid")),
                       local_time(d["purchased_at"]))
     console.print(table)
 
@@ -173,18 +173,17 @@ def dataset_buy(dataset_id: str, yes: bool = typer.Option(False, "--yes", "-y", 
         return console.print(f"You already own [bold]{dataset_id}[/bold]: udcli dataset download {dataset_id}")
     if not access["can_purchase"]:
         raise DatasetError(f"cannot buy {dataset_id}: {access.get('purchase_block') or access['reason']}")
-    price = amount(d.get("price"), d.get("price_rao"))
+    price = amount(d.get("price"))
     bal = client.get("/v1/account/balance")
-    balance = amount(bal.get("balance"), bal.get("balance_rao"))
+    balance = amount(bal.get("balance"))
     console.print(f"{escape(d['name'])} ({dataset_id}): [bold]{_price(d)}[/bold]   "
-                  f"your balance: {money(bal.get('balance'), bal.get('balance_rao'))}")
+                  f"your balance: {money(bal.get('balance'))}")
     if price > balance:
         raise DatasetError("not enough balance. Add funds: `udcli account deposit`")
     if not yes:
         typer.confirm("Buy this dataset?", abort=True)
-    body = {"expected_price": price} if "price" in d else {"expected_price_rao": price}
-    done = client.post(f"/v1/datasets/{dataset_id}/purchase", json=body)
-    console.print(f"[green]Bought[/green] {dataset_id}. Balance: {money(done.get('balance'), done.get('balance_rao'))}")
+    done = client.post(f"/v1/datasets/{dataset_id}/purchase", json={"expected_price": price})
+    console.print(f"[green]Bought[/green] {dataset_id}. Balance: {money(done.get('balance'))}")
     console.print(f"Download it: udcli dataset download {dataset_id}")
 
 
@@ -236,7 +235,7 @@ def _resolve_hf_write_token(explicit: str | None) -> str:
 def dataset_upload(
     source: Path = typer.Argument(..., help="a dataset folder, or a .zip / .tar / .tar.gz archive"),
     license: str = typer.Option(..., "--license", help="terms of use, e.g. CC-BY-4.0"),
-    price: str = typer.Option(..., "--price", help="price in the balance unit, USD (TAO before the USD cutover); 0 is free"),
+    price: str = typer.Option(..., "--price", help="price in US dollars, e.g. 12.50; 0 is free"),
     dataset_id: Optional[str] = typer.Option(None, "--id", help="default: the folder or file name"),
     name: Optional[str] = typer.Option(None, "--name", help="display name; default: the id"),
     description: str = typer.Option("", "--description"),
@@ -284,8 +283,7 @@ def dataset_upload(
         raise DatasetError(f"{source} not found")
     if (hf_repo or auto_media) and not source.is_dir():
         raise DatasetError("--hf-repo and --auto-media require a dataset folder rather than a pre-built archive")
-    price_unit = balance_unit(api())
-    price_base = price_to_base(price, price_unit)
+    price_base = price_to_micro_usd(price)
     explicit_info = _info_items(info)
 
     normalized_hf: str | None = None
@@ -413,7 +411,7 @@ def dataset_upload(
                     console.print(f"Reusing staged archive {prep.path.name}")
                 console.print(
                     f"Uploading {dataset_id}: {human_size(prep.path.stat().st_size)}, "
-                    f"price {'free' if not price_base else f'{price} {price_unit}'}"
+                    f"price {'free' if not price_base else f'${price_base / 1_000_000:,.2f}'}"
                 )
                 with _count_bar("uploading archive parts") as upload_bar:
                     result = dataset.upload(
@@ -506,10 +504,10 @@ def dataset_discard(dataset_id: str, yes: bool = YES) -> None:
 
 
 @app.command("set-price")
-def dataset_set_price(dataset_id: str, price: str = typer.Argument(..., help="price in the balance unit, USD (TAO before the USD cutover); 0 is free")) -> None:
+def dataset_set_price(dataset_id: str, price: str = typer.Argument(..., help="price in US dollars, e.g. 12.50; 0 is free")) -> None:
     """Change a dataset's price (admin). People who already bought it keep their copy."""
     client = api()
-    d = client.put(f"/v1/datasets/{dataset_id}/price", json={"price": price_to_base(price, balance_unit(client))})
+    d = client.put(f"/v1/datasets/{dataset_id}/price", json={"price": price_to_micro_usd(price)})
     console.print(f"{d['id']}: {_price(d)}")
 
 

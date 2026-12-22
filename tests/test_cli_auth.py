@@ -25,8 +25,8 @@ def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         if path == "/v1/auth/me":
             return {"email": "a@b.test", "role": "user"}
         if path == "/v1/account/balance":
-            return {"balance_rao": 0}
-        return {"coldkey": "5Abc", "registered": False}
+            return {"balance": {"amount": 0, "unit": "USD", "display": "$0.00"}, "unit": "USD"}
+        return {}
 
     monkeypatch.setattr(http.Api, "request", request)
     monkeypatch.setattr(http.Api, "get", lambda self, path, **kwargs: request(self, "GET", path, **kwargs))
@@ -45,11 +45,11 @@ def test_api_key_after_command(isolated):
 def test_api_key_overrides_saved_login_then_next_command_uses_saved(isolated):
     config.save_credentials({"api_key": "unidroid_saved", "api_url": "http://saved.test"})
     runner = CliRunner()
-    switched = runner.invoke(cli.app, ["account", "coldkey", "remove", "5Abc", "--yes", "--api-key", "unidroid_other"])
+    switched = runner.invoke(cli.app, ["auth", "keys", "delete", "7", "--yes", "--api-key", "unidroid_other"])
     assert switched.exit_code == 0, switched.output
     assert isolated["key"] == "unidroid_other"
     assert isolated["method"] == "DELETE"
-    assert isolated["path"] == "/v1/account/coldkeys/5Abc"
+    assert isolated["path"] == "/v1/account/api-keys/7"
 
     saved = runner.invoke(cli.app, ["auth", "whoami"])
     assert saved.exit_code == 0, saved.output
