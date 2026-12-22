@@ -58,6 +58,21 @@ def tao_to_rao(text: str) -> int:
     return int(rao)
 
 
+def price_to_base(text: str, unit: str) -> int:
+    """A price typed by a person in the balance unit: TAO to rao (9 decimals), USD to micro-dollars (cents)."""
+    if unit == "TAO":
+        return tao_to_rao(text)
+    try:
+        value = Decimal(str(text).strip().removeprefix("$"))
+    except InvalidOperation:
+        raise DatasetError(f"{text!r} is not a number of dollars") from None
+    if not value.is_finite() or value < 0:
+        raise DatasetError("the price must be zero or more dollars")
+    if value != value.quantize(Decimal("0.01")):
+        raise DatasetError("the price has more than 2 decimal places (cents)")
+    return int(value * 1_000_000)
+
+
 def human_size(n: int) -> str:
     size = float(n)
     for unit in ("B", "KB", "MB", "GB", "TB"):

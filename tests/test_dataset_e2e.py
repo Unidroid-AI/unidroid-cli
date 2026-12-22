@@ -98,9 +98,12 @@ def test_dataset_lifecycle_through_the_cli(backend, tmp_path: Path, monkeypatch:
     assert out.exit_code == 1 and "purchase required" in failure(out)
     out = run("dataset", "buy", "robot-demo", "--yes", ok=False)
     assert out.exit_code == 1 and "not enough balance" in failure(out)
-    r = client.post("/v1/admin/ledger/adjust", headers={"Authorization": f"Bearer {root['token']}"},
-                    json={"user_id": buyer["user"]["id"], "amount_rao": 2 * TAO, "note": "test"})
-    assert r.status_code == 200
+    from unidroid_backend.db import get_sessionmaker
+    from unidroid_backend.services import ledger
+
+    with get_sessionmaker()() as db:  # test funds straight through the ledger (adjustments need two admins)
+        ledger.credit_user(db, buyer["user"]["id"], 2 * TAO, kind="adjustment", ref="test-funds:buyer", note="test")
+        db.commit()
     assert "Bought" in run("dataset", "buy", "robot-demo", "--yes").output
     assert "1.5000 TAO" in run("account", "balance").output
     assert "already own" in run("dataset", "buy", "robot-demo", "--yes").output
