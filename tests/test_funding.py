@@ -376,3 +376,40 @@ def test_unlock_wrong_password_is_a_funding_error(tmp_path, monkeypatch):
     monkeypatch.setattr(keyfiles, "masked_input", lambda prompt: "wrong")
     with pytest.raises(FundingError, match="could not unlock"):
         funding.unlock(w)
+
+
+class HotkeySigner:
+    """A test hotkey, as the SDK's signer protocol wants it."""
+
+    crypto_type = 1
+
+    def __init__(self, seed: bytes):
+        from unidroid_backend.protocol import ss58_encode
+
+        self.public_key, self._private = sr25519.pair_from_seed(seed)
+        self.ss58_address = ss58_encode(self.public_key)
+
+    def sign(self, payload: bytes) -> bytes:
+        return sr25519.sign((self.public_key, self._private), payload)
+
+
+def test_link_hotkey_end_to_end(funded_backend, monkeypatch):
+    from unidroid_backend import config
+
+    client, _ = funded_backend
+    service = HotkeySigner(b"\x31" * 32)
+    payer = HotkeySigner(b"\x32" * 32)
+    user = signup(client, "spender@x.test")
+    run("auth", "login", "--key", api_key(client, user["token"]))
+    assert "not open yet" in run("account", "hotkeys").output
+
+    monkeypatch.setenv("UNIDROID_GAMMA_SERVICE_HOTKEY", service.ss58_address)
+    config.get_settings.cache_clear()
+    monkeypatch.setattr(funding, "load_hotkey_signer", lambda name, hotkey, path: payer)
+    out = run("account", "link-hotkey", "--wallet", "miner", "--hotkey", "gamma").output
+    assert payer.ss58_address in out and service.ss58_address in out and "btcli gamma spend" in out
+    listed = run("account", "hotkeys").output
+    assert payer.ss58_address in listed and service.ss58_address in listed
+    assert "link-hotkey" in run("account", "deposit").output
+    run("account", "unlink-hotkey", payer.ss58_address, "--yes")
+    assert "No hotkey linked" in run("account", "hotkeys").output

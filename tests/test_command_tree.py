@@ -10,7 +10,7 @@ from unidroid_cli import cli
 
 GROUPS = {
     "auth": {"login", "logout", "whoami", "keys", "hf"},
-    "account": {"balance", "deposit", "deposits", "fund", "ledger"},
+    "account": {"balance", "deposit", "deposits", "fund", "ledger", "link-hotkey", "hotkeys", "unlink-hotkey"},
     "challenge": {"list", "show", "leaderboard"},
     "submission": {"init", "hash", "push", "check", "submit", "resume", "list", "show"},
     "bench": {"list", "info", "download", "upload", "check", "link", "status", "cache"},

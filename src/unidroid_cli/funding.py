@@ -524,3 +524,44 @@ def wait_for_credit(get_deposits, *, asset: str, amount: str, since: float, time
         if now() >= deadline:
             return None
         sleep(10)
+
+
+# ---------------------------------------------------------------- the gamma service: linking a hotkey
+
+GAMMA_HOTKEYS = "/v1/account/gamma-hotkeys"
+
+
+def load_hotkey_signer(name: str, hotkey: str, path: str | None):
+    """The SDK signer for the wallet's hotkey (a hotkey file is normally not encrypted)."""
+    bittensor, _, _ = _sdk()
+    from bittensor.signing import resolve_signer
+
+    wallet = bittensor.Wallet(name, hotkey, path) if path else bittensor.Wallet(name, hotkey)
+    if not wallet.hotkey_file.exists_on_device():
+        raise FundingError(f"hotkey '{hotkey}' not found in wallet '{name}' (its private key is needed to sign). "
+                           "Pass --wallet and --hotkey (check `btcli wallet list`).")
+    try:
+        return resolve_signer(wallet, "hotkey")
+    except Exception as exc:
+        raise FundingError(f"could not load the hotkey: {exc}") from exc
+
+
+def link_hotkey(client: Any, signer: Any, sign: Any = None) -> dict:
+    """Link the signer's hotkey to the logged-in account: a POST sent with the account's API key and signed by the
+    hotkey with btauth/1 for the service hotkey. The signed body names the account, so the request links no other.
+    ``sign`` is ``bittensor.http_auth.sign`` (injectable for tests)."""
+    from urllib.parse import urlsplit
+
+    info = client.get(GAMMA_HOTKEYS)
+    service = info.get("service_hotkey")
+    if not service:
+        raise FundingError("the Unidroid gamma service is not open yet")
+    if sign is None:
+        _sdk()
+        from bittensor.http_auth import sign
+    profile = client.get("/v1/account/profile")
+    body = json.dumps({"user_id": profile["id"]}).encode()
+    target = urlsplit(client.base).path.rstrip("/") + GAMMA_HOTKEYS
+    headers = sign(signer, method="POST", path=target, body=body, receiver_ss58=service)
+    out = client.request("POST", GAMMA_HOTKEYS, content=body, headers={**headers, "Content-Type": "application/json"})
+    return {**out, "service_hotkey": service, "netuid": info.get("netuid")}

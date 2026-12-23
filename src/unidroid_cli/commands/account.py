@@ -293,6 +293,71 @@ def _report(client: Api, sent: funding.Sent, asset: str, amount: str, started: f
         console.print(f"Received: {row['status_text']}.")
 
 
+LINK_HELP = (
+    "Link a hotkey to your Unidroid account, so gamma it spends at the Unidroid service is credited to your balance "
+    "($1 per gamma). The hotkey signs the request here; nothing is sent on chain. Spends it made before linking are "
+    "credited too."
+    "\n\n"
+    "Then spend from that hotkey's subnet 131 gamma deposit:"
+    "\n\n"
+    "btcli gamma spend --netuid 131 --service-hotkey <service hotkey> --amount <gamma> --wallet.name W --wallet.hotkey H"
+    "\n\n"
+    "udcli account hotkeys shows the service hotkey."
+)
+
+
+@app.command("link-hotkey", help=LINK_HELP, short_help="Link a hotkey whose gamma spends credit your balance.")
+def account_link_hotkey(
+    wallet_name: str = typer.Option("default", "--wallet", help="Bittensor wallet name."),
+    hotkey: str = typer.Option("default", "--hotkey", help="Hotkey to link: the one whose gamma deposit spends."),
+    wallet_path: Optional[str] = typer.Option(None, "--wallet-path"),
+    as_json: bool = typer.Option(False, "--json"),
+) -> None:
+    try:
+        signer = funding.load_hotkey_signer(wallet_name, hotkey, wallet_path)
+        out = funding.link_hotkey(api(), signer)
+    except funding.FundingError as exc:
+        raise wallet.WalletError(str(exc)) from None
+    if as_json:
+        return emit_json(out)
+    console.print(f"Linked hotkey {out['hotkey']}.", highlight=False)
+    if out.get("credited_spends"):
+        console.print(f"{out['credited_spends']} earlier spend(s) from it are being credited.")
+    console.print(f"Spend gamma from its subnet {out.get('netuid') or 131} deposit at the service hotkey "
+                  f"{out['service_hotkey']}:", highlight=False)
+    console.print(f"  btcli gamma spend --netuid {out.get('netuid') or 131} --service-hotkey {out['service_hotkey']} "
+                  f"--amount <gamma> --wallet.name {wallet_name} --wallet.hotkey {hotkey}", markup=False,
+                  highlight=False, soft_wrap=True)
+
+
+@app.command("hotkeys")
+def account_hotkeys(as_json: bool = typer.Option(False, "--json")) -> None:
+    """Hotkeys whose gamma spends at the Unidroid service credit your balance, and the service hotkey."""
+    data = api().get(funding.GAMMA_HOTKEYS)
+    if as_json:
+        return emit_json(data)
+    if not data.get("service_hotkey"):
+        console.print("The Unidroid gamma service is not open yet.")
+        return
+    console.print(f"Service hotkey (subnet {data['netuid']}): {data['service_hotkey']}", highlight=False)
+    if not data["hotkeys"]:
+        console.print("No hotkey linked. Link one: udcli account link-hotkey --wallet W --hotkey H")
+        return
+    table = Table("hotkey", "linked")
+    for h in data["hotkeys"]:
+        table.add_row(h["hotkey"], local_time(h["linked_at"]))
+    console.print(table)
+
+
+@app.command("unlink-hotkey")
+def account_unlink_hotkey(hotkey: str = typer.Argument(..., help="SS58 address of the linked hotkey."),
+                          yes: bool = YES) -> None:
+    """Stop crediting your balance with this hotkey's future gamma spends."""
+    confirm(f"Unlink {hotkey}? Gamma it spends from now on is not credited until an account links it.", yes)
+    api().delete(f"{funding.GAMMA_HOTKEYS}/{hotkey}")
+    console.print(f"Unlinked {hotkey}.", highlight=False)
+
+
 @app.command("ledger")
 def account_ledger(as_json: bool = typer.Option(False, "--json")) -> None:
     """Deposits, fees, purchases, refunds and adjustments."""

@@ -63,6 +63,8 @@ udcli account fund --gamma 25 --wallet miner --hotkey gamma   # mint $25 of SN13
 udcli account fund --gamma 25 --pay-with tao --wallet miner --hotkey gamma   # the same, always with TAO
 udcli account fund --tao 0.5 --wallet miner                   # or send TAO (credited at its block's TAO/USD rate)
 udcli account deposits                # each transfer and whether it is credited
+udcli account link-hotkey --wallet miner --hotkey gamma   # gamma this hotkey spends at the Unidroid service credits you
+udcli account hotkeys                 # linked hotkeys and the service hotkey to spend at (btcli gamma spend)
 
 udcli challenge list
 udcli submission init --brain pi0.5-v0 --path ./my-submission   # or gr00t-n17-v0, flux3-action-v0
