@@ -372,7 +372,7 @@ def load_wallet(name: str, hotkey: str, path: str | None):
         raise FundingError(f"wallet '{name}' not found. Pass --wallet (check `btcli wallet list`).")
     if not wallet.hotkeypub_file.exists_on_device() and not wallet.hotkey_file.exists_on_device():
         raise FundingError(f"hotkey '{hotkey}' not found in wallet '{name}'. Pass --hotkey, or create one for gamma: "
-                           f"`btcli wallet new_hotkey --wallet.name {name} --wallet.hotkey gamma`.")
+                           f"`btcli wallet new-hotkey --wallet {name} --wallet-hotkey gamma`.")
     return wallet
 
 

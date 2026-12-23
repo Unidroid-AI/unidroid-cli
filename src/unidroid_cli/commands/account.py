@@ -300,7 +300,7 @@ LINK_HELP = (
     "\n\n"
     "Then spend from that hotkey's subnet 131 gamma deposit:"
     "\n\n"
-    "btcli gamma spend --netuid 131 --service-hotkey <service hotkey> --amount <gamma> --wallet.name W --wallet.hotkey H"
+    "btcli gamma spend --netuid 131 --service-hotkey <service hotkey> --amount <gamma> --wallet W --wallet-hotkey H"
     "\n\n"
     "udcli account hotkeys shows the service hotkey."
 )
@@ -326,7 +326,7 @@ def account_link_hotkey(
     console.print(f"Spend gamma from its subnet {out.get('netuid') or 131} deposit at the service hotkey "
                   f"{out['service_hotkey']}:", highlight=False)
     console.print(f"  btcli gamma spend --netuid {out.get('netuid') or 131} --service-hotkey {out['service_hotkey']} "
-                  f"--amount <gamma> --wallet.name {wallet_name} --wallet.hotkey {hotkey}", markup=False,
+                  f"--amount <gamma> --wallet {wallet_name} --wallet-hotkey {hotkey}", markup=False,
                   highlight=False, soft_wrap=True)
 
 
