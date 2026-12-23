@@ -309,16 +309,26 @@ def end_payment(pid: str, sent: Sent) -> None:
              "block": sent.block, "message": sent.message})
 
 
-def unlock(wallet) -> None:
+def unlock(wallet):
     """Ask for the coldkey password now, before the payment is journaled: a wrong password or a cancelled prompt
-    then leaves nothing pending."""
-    if hasattr(wallet, "unlock_coldkey"):
-        try:
+    then leaves nothing pending. Returns what to pay with: the SDK's signer for the wallet, already unlocked. Handing
+    the SDK the wallet itself would make it build its own signer, which decrypts the keyfile, and asks, again."""
+    if not hasattr(wallet, "unlock_coldkey"):
+        return wallet
+    from bittensor.signing import resolve_signer
+
+    try:
+        signer = resolve_signer(wallet, "coldkey")
+        if hasattr(signer, "_unlock"):  # WalletSigner, PqMigrationSigner: decrypt once, keep the key
+            signer._unlock()
+        else:
             wallet.unlock_coldkey()
-        except (KeyboardInterrupt, EOFError):
-            raise
-        except Exception as exc:
-            raise FundingError(f"could not unlock the coldkey: {exc}") from exc
+            signer = wallet
+    except (KeyboardInterrupt, EOFError):
+        raise
+    except Exception as exc:
+        raise FundingError(f"could not unlock the coldkey: {exc}") from exc
+    return signer
 
 
 def submit(pid: str, send) -> Sent:

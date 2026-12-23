@@ -187,9 +187,9 @@ def _fund(client: Api, *, gamma, tao_amount, from_deposit, wallet_name, hotkey_n
                       f"  to your Unidroid deposit address {dest}\n"
                       "  credited at the TAO/USD rate of the transfer's block.", highlight=False)
         confirm("Sign and send?", yes)
-        funding.unlock(w)
+        signer = funding.unlock(w)
         pid = funding.begin_payment("tao", dest, {"rao": rao, "network": net})
-        sent = funding.submit(pid, lambda: chain.send_tao(w, dest, rao))
+        sent = funding.submit(pid, lambda: chain.send_tao(signer, dest, rao))
         _report(client, sent, "TAO", str(Decimal(rao) / funding.RAO), started, wait)
         return
 
@@ -201,9 +201,9 @@ def _fund(client: Api, *, gamma, tao_amount, from_deposit, wallet_name, hotkey_n
         console.print(f"Send [bold]{funding.fmt_gamma(units)}[/bold] (${usd}) from your gamma deposit at {hot}\n"
                       f"  to your Unidroid deposit address {dest}", highlight=False)
         confirm("Sign and send?", yes)
-        funding.unlock(w)
+        signer = funding.unlock(w)
         pid = funding.begin_payment("gamma", dest, {"units": units, "network": net, "from_deposit": True})
-        sent = funding.submit(pid, lambda: chain.send_gamma(w, netuid, hot, dest, units))
+        sent = funding.submit(pid, lambda: chain.send_gamma(signer, netuid, hot, dest, units))
     else:
         try:
             slippage = Decimal(max_slippage)
@@ -243,15 +243,15 @@ def _fund(client: Api, *, gamma, tao_amount, from_deposit, wallet_name, hotkey_n
                 f"  About {funding.fmt_gamma(plan.leftover)} stays in your deposit (send it later with --from-deposit).\n"
                 f"  Network fee: up to {funding.fmt_tao(plan.fee)}.", highlight=False)
         confirm("Sign and send?", yes)
-        funding.unlock(w)
+        signer = funding.unlock(w)
         if plan.source == "alpha":
             pid = funding.begin_payment("gamma", dest, {"units": plan.units, "alpha": plan.amount,
                                                         "stake_hotkey": plan.stake_hotkey, "network": net})
             sent = funding.submit(pid, lambda: chain.mint_with_stake_and_send(
-                w, netuid, plan.stake_hotkey, hot, plan.amount, plan.min_out, dest, plan.units, shielded))
+                signer, netuid, plan.stake_hotkey, hot, plan.amount, plan.min_out, dest, plan.units, shielded))
         else:
             pid = funding.begin_payment("gamma", dest, {"units": plan.units, "rao": plan.amount, "network": net})
-            sent = funding.submit(pid, lambda: chain.mint_and_send(w, netuid, hot, plan.amount, plan.min_out, dest,
+            sent = funding.submit(pid, lambda: chain.mint_and_send(signer, netuid, hot, plan.amount, plan.min_out, dest,
                                                                    plan.units, shielded))
         units = plan.units
     _report(client, sent, asset["asset"], str(Decimal(units) / funding.GAMMA), started, wait)

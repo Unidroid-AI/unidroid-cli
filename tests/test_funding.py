@@ -339,3 +339,40 @@ def test_fund_under_the_minimum_asks_first(funded_backend):
     out = run("account", "fund", "--gamma", "25", "--yes", "--wait", "0").output
     assert "minimum" not in out and len(chain.sent) == 1
 
+
+
+def test_unlock_asks_for_the_coldkey_password_once(tmp_path, monkeypatch):
+    """The early unlock and the signature share one decryption: the SDK signs with the signer unlock returns."""
+    bittensor = pytest.importorskip("bittensor")
+    from bittensor import keyfiles
+    from bittensor.signing import resolve_signer
+
+    for var in ("BT_WALLET_PASSWORD", "BT_WALLET_PASSWORD_FILE"):
+        monkeypatch.delenv(var, raising=False)
+    w = bittensor.Wallet("ck", "hk", str(tmp_path))
+    w.create_new_coldkey(coldkey_password="test-only-pw", suppress=True)
+    w.create_new_hotkey(use_password=False, suppress=True)
+    w = bittensor.Wallet("ck", "hk", str(tmp_path))  # as udcli loads it: nothing unlocked yet
+    prompts = []
+    monkeypatch.setattr(keyfiles, "masked_input", lambda prompt: prompts.append(prompt) or "test-only-pw")
+
+    signer = funding.unlock(w)
+    assert len(prompts) == 1
+    assert resolve_signer(signer, "coldkey") is signer  # what submit_call and execute do with it
+    sig = signer.sign(b"payload")
+    assert len(prompts) == 1
+    assert signer.ss58_address == w.coldkeypub.ss58_address and w.coldkeypub.verify(b"payload", sig)
+
+
+def test_unlock_wrong_password_is_a_funding_error(tmp_path, monkeypatch):
+    bittensor = pytest.importorskip("bittensor")
+    from bittensor import keyfiles
+
+    for var in ("BT_WALLET_PASSWORD", "BT_WALLET_PASSWORD_FILE"):
+        monkeypatch.delenv(var, raising=False)
+    w = bittensor.Wallet("ck", "hk", str(tmp_path))
+    w.create_new_coldkey(coldkey_password="test-only-pw", suppress=True)
+    w = bittensor.Wallet("ck", "hk", str(tmp_path))
+    monkeypatch.setattr(keyfiles, "masked_input", lambda prompt: "wrong")
+    with pytest.raises(FundingError, match="could not unlock"):
+        funding.unlock(w)
