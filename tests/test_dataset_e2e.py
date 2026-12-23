@@ -360,7 +360,16 @@ def test_upload_with_hf_n_episode_sample_and_media(backend, tmp_path: Path, monk
     assert shown["video_url"].startswith("/v1/media/datasets/franka-cube/video_")
     assert shown["info"]["episodes"] == 5 and shown["info"]["sample_episodes"] == 2
     assert shown["info"]["fps"] == 30 and shown["info"]["cameras"] == 1
-    assert shown["robot_type"] == "franka"
+    # LeRobot's robot_type is the robot's name; the type, tasks and camera views come from the metadata.
+    assert (shown["robot"], shown["robot_type"]) == ("franka", "arm")
+    assert shown["tasks"] == ["pick_place"] and shown["camera_views"] == ["overhead"]
+    listed = json.loads(run("dataset", "list", "--robot-type", "arm", "--task", "pick_place", "--camera", "overhead",
+                            "--json").output)
+    assert [d["id"] for d in listed["items"]] == ["franka-cube"]
+    assert json.loads(run("dataset", "list", "--camera", "wrist", "--json").output)["total"] == 0
+    run("dataset", "edit", "franka-cube", "--gripper", "Robotiq 2F85", "--task", "stacking", "--task", "sorting")
+    assert "gripper: robotiq-2f85" in run("dataset", "info", "franka-cube").output
+    assert client.get("/v1/datasets/franka-cube").json()["tasks"] == ["stacking", "sorting"]
     info_out = run("dataset", "info", "franka-cube").output
     assert shown["cover_url"] in info_out and shown["video_url"] in info_out
 
@@ -421,3 +430,56 @@ def test_sample_episodes_are_picked_at_random_and_repeatable():
     assert pick_episodes(keys, 100, seed) == (a, seed)  # the printed seed repeats the pick
     assert pick_episodes(keys, 100, seed + 1)[0] != a
     assert pick_episodes([4, 9], 5)[0] == [4, 9]  # asking for more than exist returns them all
+
+
+def test_tasks_and_camera_views_are_read_from_the_metadata():
+    from unidroid_cli.dataset_sample import camera_views, task_words
+
+    # The camera names of the Franka tabletop datasets, and other common LeRobot ones.
+    assert camera_views([f"observation.images.cam_{c}" for c in ("exterior_left", "exterior_right", "wrist", "front")]) \
+        == ["wrist", "front", "side"]
+    assert camera_views(["observation.images.left_wrist", "observation.images.cam_high"]) == ["wrist", "overhead"]
+    assert camera_views(["observation.images.laptop"]) == []  # not "top"
+    assert camera_views(["overhead_cam"]) == ["overhead"] and camera_views(["head_rgb"]) == ["head"]
+    assert task_words(["Stack the mugs", "Take the bananas out", "Put the open box down"]) == [
+        "pick_place", "stacking", "packing"]
+    assert task_words(["Pick up a fruit"] * 99 + ["Pour the water"]) == ["pick_place"]  # one in a hundred is noise
+    assert task_words([]) == []
+
+
+def test_action_space_is_only_read_when_the_names_say_it():
+    from unidroid_cli.dataset_sample import action_space
+
+    assert action_space([*(f"panda_joint{i}_target" for i in range(1, 8)), "gripper_close"]) == "joint_pos"
+    for names in (["x", "y", "z", "gripper"], ["joint_1_velocity"], ["joint1_delta_pos"], ["gripper"], {"a": 1}, None):
+        assert action_space(names) == "", names
+
+
+def test_paid_datasets_default_to_the_commercial_license(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):  # noqa: F811
+    from unidroid_cli import hfrepo
+
+    client, *_ = backend
+    login_as(client, signup(client, ADMIN)["token"])
+    pushed: dict = {}
+
+    def push(repo, files, token, *, private=False, message=""):
+        pushed["card"] = Path(files["README.md"]).read_text(encoding="utf-8")
+        return "a" * 40, hfrepo.dataset_url(repo)
+
+    monkeypatch.setattr(hfrepo, "verify_write_token", lambda token: {})
+    monkeypatch.setattr(hfrepo, "push_dataset_sample", push)
+    folder = make_lerobot_folder(tmp_path / "cube", episodes=3)
+    run("dataset", "upload", str(folder), "--id", "paid-set", "--price", "10", "--hf-repo", "unidroid/cube",
+        "--hf-token", "hf_ok", "--environment", "kitchen", "--confirm-rights")
+    d = client.get("/v1/datasets/paid-set").json()
+    assert d["license"] == "Unidroid-Commercial-1.0" and d["data_format"] == "lerobot"
+    assert d["environments"] == ["kitchen"] and d["info"]["action_dim"] == 7 and d["action_space"] == ""
+    # The public sample stays open, and its card does not say the paid dataset is.
+    assert "license: cc-by-4.0" in pushed["card"] and "The same license applies" not in pushed["card"]
+    assert "sold separately under **Unidroid-Commercial-1.0**" in pushed["card"]
+
+    out = run("dataset", "upload", str(folder), "--id", "open-set", "--price", "10", "--license", "CC-BY-4.0",
+              "--confirm-rights").output
+    assert "any buyer may publish this paid dataset" in " ".join(out.split())
+    run("dataset", "upload", str(folder), "--id", "free-set", "--price", "0", "--confirm-rights")
+    assert client.get("/v1/datasets/free-set").json()["license"] == "CC-BY-4.0"

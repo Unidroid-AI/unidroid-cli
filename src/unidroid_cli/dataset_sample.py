@@ -38,6 +38,10 @@ class FolderInspection:
     auto_info: dict[str, Any] = field(default_factory=dict)
     fps: float = 30.0
     cameras: list[str] = field(default_factory=list)
+    camera_views: list[str] = field(default_factory=list)  # wrist, front, ...: what buyers filter on
+    tasks: list[str] = field(default_factory=list)  # pick_place, stacking, ...
+    action_space: str = ""  # only when the metadata says so
+    data_format: str = ""
 
     @property
     def total_episodes(self) -> int:
@@ -56,6 +60,58 @@ class SampleSummary:
     sampled_frames: int | None = None
     episode_indices: list[int] = field(default_factory=list)  # original indices of the sampled episodes, ascending
     seed: int | None = None
+
+
+# Camera names to the views the catalog filters on. The first match wins: "left_wrist" is a wrist camera.
+_CAMERA_VIEWS = (
+    ("wrist", r"wrist|hand|gripper"),
+    ("head", r"(?<![a-z])(head|ego)(?![a-z])"),
+    ("overhead", r"(?<![a-z])top(?![a-z])|overhead|high|above|birdseye"),
+    ("front", r"front|agentview"),
+    ("side", r"side|exterior|left|right"),
+)
+# Instruction wording to the tasks the catalog filters on. Anything it cannot tell is for --task.
+_TASKS = (
+    ("pick_place", r"\b(pick|place|put|grab|move)\b"),
+    ("stacking", r"\b(un)?stack"),
+    ("sorting", r"\bsort"),
+    ("packing", r"\b(un)?pack|\btake\b.*\b(out|off)\b"),
+    ("reorienting", r"\breorient|\bupright\b|\brotate\b"),
+    ("insertion", r"\binsert|\bplug\b"),
+    ("assembly", r"\bassembl"),
+    ("open_close", r"^(open|close)\b|\b(and|then) (open|close)\b"),
+    ("pouring", r"\bpour"),
+    ("cleaning", r"\bwipe|\bsweep|^clean\b"),
+    ("folding", r"\b(un)?fold"),
+    ("pushing", r"\bpush"),
+    ("handover", r"\bhand ?over\b"),
+)
+_TASK_MIN_SHARE = 0.02  # a task found in fewer instructions than this does not describe the dataset
+
+
+def camera_views(cameras: list[str]) -> list[str]:
+    found = set()
+    for camera in cameras:
+        name = camera.lower().rsplit(".", 1)[-1]
+        view = next((v for v, pattern in _CAMERA_VIEWS if re.search(pattern, name)), None)
+        if view:
+            found.add(view)
+    return [v for v, _ in _CAMERA_VIEWS if v in found]
+
+
+def task_words(instructions: list[str]) -> list[str]:
+    """The catalog tasks that at least 2% of the dataset's distinct instructions describe."""
+    texts = [t.lower().strip() for t in instructions]
+    return [task for task, pattern in _TASKS
+            if texts and sum(bool(re.search(pattern, t)) for t in texts) >= max(1, len(texts) * _TASK_MIN_SHARE)]
+
+
+def action_space(names: Any) -> str:
+    """``joint_pos`` when every action is a named joint target or position (a gripper aside), else unknown: names
+    such as x, y, z do not say whether they are targets or steps."""
+    arm = [str(n).lower() for n in names if not re.search(r"grip", str(n), re.IGNORECASE)] if isinstance(names, list) else []
+    return "joint_pos" if arm and all(re.search(r"joint.*(target|pos|position)$", n) and "delta" not in n
+                                      for n in arm) else ""
 
 
 def pick_episodes(episode_keys: list[int], count: int, seed: int | None = None) -> tuple[list[int], int]:
@@ -173,6 +229,11 @@ def inspect_folder(folder: Path, exclude: set[Path] | None = None) -> FolderInsp
         auto_info["fps"] = int(fps_raw) if float(fps_raw).is_integer() else round(float(fps_raw), 2)
     if cameras:
         auto_info["cameras"] = len(cameras)
+    action = features.get("action") if isinstance(features, dict) else None
+    action = action if isinstance(action, dict) else {}
+    shape = action.get("shape")
+    if isinstance(shape, list) and len(shape) == 1 and isinstance(shape[0], int):
+        auto_info["action_dim"] = shape[0]
 
     return FolderInspection(
         files=files,
@@ -182,6 +243,10 @@ def inspect_folder(folder: Path, exclude: set[Path] | None = None) -> FolderInsp
         auto_info=auto_info,
         fps=fps,
         cameras=cameras,
+        camera_views=camera_views(cameras),
+        action_space=action_space(action.get("names")),
+        data_format="lerobot" if info_json.get("codebase_version") else "",
+        tasks=task_words([str(row["task"]) for row in _read_jsonl(folder / "meta" / "tasks.jsonl") if row.get("task")]),
     )
 
 
@@ -380,8 +445,12 @@ def render_sample_readme(
     tasks: list[str] | None = None,
     total_tasks: int | None = None,
     cover_path: str = "",
+    full_license: str = "",
 ) -> str:
-    """Build the Hugging Face Dataset Card (YAML frontmatter + Markdown) for the sample repository."""
+    """Build the Hugging Face Dataset Card (YAML frontmatter + Markdown) for the sample repository.
+
+    ``license_name`` is the sample's license and ``full_license`` the full dataset's (default: the same one)."""
+    full_license = full_license or license_name
     hf_license = _hf_license_slug(license_name)
     tags = ["unidroid", "robotics"]
     if lerobot:
@@ -461,7 +530,7 @@ def render_sample_readme(
         facts.append((_FACT_LABELS.get(key, key.replace("_", " ").capitalize()), shown))
     if total_tasks:
         facts.append(("Distinct tasks", _count(total_tasks)))
-    facts.append(("License", license_name))
+    facts.append(("License", license_name if license_name == full_license else f"{license_name} (this sample)"))
     lines += [
         "## Dataset Summary",
         "",
@@ -551,7 +620,9 @@ def render_sample_readme(
         "",
         "## License",
         "",
-        f"This sample is provided under **{license_name}**. The same license applies to the full dataset.",
+        f"This sample is provided under **{license_name}**. "
+        + ("The same license applies to the full dataset." if license_name == full_license else
+           f"The full dataset is sold separately under **{full_license}**; see [its page]({listing}) for the terms."),
         "",
     ]
     return "\n".join(lines)
@@ -572,6 +643,7 @@ def build_sample(
     name: str,
     description: str = "",
     license_name: str = "CC-BY-4.0",
+    full_license: str = "",
     robot: str = "",
     robot_type: str = "",
     modality: str = "",
@@ -679,6 +751,7 @@ def build_sample(
             name=name,
             description=description,
             license_name=license_name,
+            full_license=full_license,
             robot=robot,
             robot_type=robot_type,
             modality=modality,

@@ -41,6 +41,20 @@ STATE_HELP = {
 }
 
 
+# The words the API accepts (services/dataset_catalog.py in the backend), shown in --help.
+ROBOT_TYPE_HELP = "arm|bimanual|mobile_manipulator|humanoid|quadruped|other"
+CAMERA_HELP = "wrist|front|side|overhead|head"
+ENVIRONMENT_HELP = "tabletop|kitchen|home|office|workshop|warehouse|lab|outdoor"
+ACTION_HELP = "joint_pos|joint_pos_delta|joint_vel|ee_pose|ee_delta|other"
+FORMAT_HELP = "lerobot|rlds|hdf5|webdataset|other"
+# Paid data is sold under these terms (https://unidroid.ai/licenses/commercial). The open licenses let any buyer
+# publish the whole dataset for free.
+COMMERCIAL_LICENSE = "Unidroid-Commercial-1.0"
+OPEN_LICENSES = ("cc0-1.0", "cc-by-4.0", "cc-by-sa-4.0", "cc-by-nc-4.0", "cc-by-nc-sa-4.0", "mit", "apache-2.0", "odc-by")
+TASK_HELP = ("pick_place|stacking|sorting|packing|reorienting|insertion|assembly|open_close|pouring|cleaning|folding|"
+             "pushing|tool_use|handover|locomotion|navigation")
+
+
 def price_label(view: dict | None) -> str:
     return "free" if amount(view) == 0 else money(view)
 
@@ -93,7 +107,16 @@ def _count_bar(label: str) -> Iterator[Callable[[int, int], None]]:
 
 @app.command("list")
 def dataset_list(q: Optional[str] = typer.Option(None, "--search", "-s", help="text in the id, name or description"),
-                 robot_type: Optional[str] = typer.Option(None, help="robot type"),
+                 robot_type: Optional[str] = typer.Option(None, help=ROBOT_TYPE_HELP),
+                 robot: Optional[str] = typer.Option(None, help="e.g. franka-panda"),
+                 gripper: Optional[str] = typer.Option(None, help="e.g. robotiq-2f85"),
+                 task: list[str] = typer.Option([], "--task", help="e.g. pick_place; repeat to require several"),
+                 camera: list[str] = typer.Option([], "--camera", help=f"{CAMERA_HELP}; repeat to require several"),
+                 environment: list[str] = typer.Option([], "--environment", help=f"{ENVIRONMENT_HELP}; repeatable"),
+                 action_space: Optional[str] = typer.Option(None, "--action-space", help=ACTION_HELP),
+                 data_format: Optional[str] = typer.Option(None, "--data-format", help=FORMAT_HELP),
+                 license: Optional[str] = typer.Option(None, "--license"),
+                 min_hours: Optional[float] = typer.Option(None, "--min-hours", help="at least this many hours of data"),
                  modality: Optional[str] = None,
                  origin: Optional[str] = typer.Option(None, help="real|synthetic|hybrid"),
                  free: Optional[bool] = typer.Option(None, "--free/--paid", help="only free or only paid"),
@@ -101,8 +124,12 @@ def dataset_list(q: Optional[str] = typer.Option(None, "--search", "-s", help="t
                  limit: int = typer.Option(24, min=1, max=100), offset: int = typer.Option(0, min=0),
                  as_json: bool = typer.Option(False, "--json")) -> None:
     """List datasets on sale. No login needed."""
-    params = {k: v for k, v in {"q": q, "robot_type": robot_type, "modality": modality, "origin": origin,
-                                "free": free, "sort": sort, "limit": limit, "offset": offset}.items()
+    params = {k: v for k, v in {"q": q, "robot_type": robot_type, "robot": robot, "gripper": gripper,
+                                "task": task or None, "camera": camera or None, "modality": modality,
+                                "environment": environment or None, "action_space": action_space,
+                                "data_format": data_format, "license": license, "min_hours": min_hours,
+                                "origin": origin, "free": free, "sort": sort, "limit": limit,
+                                "offset": offset}.items()
               if v is not None}
     page = api(require_key=False).get("/v1/datasets", params=params)
     if as_json:
@@ -110,7 +137,7 @@ def dataset_list(q: Optional[str] = typer.Option(None, "--search", "-s", help="t
     table = Table("id", "name", "robot", "modality", "size", "price", "sold", "you")
     for d in page["items"]:
         you = "owned" if d["purchased"] else "free" if amount(d.get("price")) == 0 else "-"
-        table.add_row(d["id"], escape(d["name"]), escape(d["robot_type"] or d["robot"] or "-"),
+        table.add_row(d["id"], escape(d["name"]), escape(d["robot"] or d["robot_type"] or "-"),
                       escape(d["modality"] or "-"), human_size(d["size_bytes"]), _price(d),
                       str(d["purchase_count"]), you)
     console.print(table)
@@ -134,6 +161,11 @@ def dataset_info(dataset_id: str, as_json: bool = typer.Option(False, "--json"))
     if robot or d["modality"]:
         console.print(f"  robot: {robot or '-'}   modality: {d['modality'] or '-'}   origin: {d.get('origin', '-')}",
                       markup=False)
+    for label, values in (("gripper", [d.get("gripper")]), ("tasks", d.get("tasks")), ("camera views", d.get("camera_views")),
+                          ("environments", d.get("environments")), ("action space", [d.get("action_space")]),
+                          ("data format", [d.get("data_format")])):
+        if values and any(values):
+            console.print(f"  {label}: {', '.join(values)}", markup=False)
     for key, value in (d.get("info") or {}).items():
         console.print(f"  {key}: {value}", markup=False)
     if d.get("preview_url"):
@@ -143,6 +175,8 @@ def dataset_info(dataset_id: str, as_json: bool = typer.Option(False, "--json"))
     if d.get("video_url"):
         console.print(f"  preview clip: {d['video_url']}", markup=False)
     console.print(f"  sha256 {d['sha256']}", markup=False)
+    if d.get("purchased_license"):
+        console.print(f"  you bought it under: {d['purchased_license']}", markup=False)
     if d.get("review_note"):
         console.print(f"  note: {d['review_note']}", markup=False)
     console.print(f"  {_access_line(d)}")
@@ -178,11 +212,15 @@ def dataset_buy(dataset_id: str, yes: bool = typer.Option(False, "--yes", "-y", 
     balance = amount(bal.get("balance"))
     console.print(f"{escape(d['name'])} ({dataset_id}): [bold]{_price(d)}[/bold]   "
                   f"your balance: {money(bal.get('balance'))}")
+    console.print(f"License: {d['license'] or '-'}"
+                  + (" (https://unidroid.ai/licenses/commercial)" if d["license"] == COMMERCIAL_LICENSE else ""),
+                  markup=False)
     if price > balance:
         raise DatasetError("not enough balance. Add funds: `udcli account deposit`")
     if not yes:
         typer.confirm("Buy this dataset?", abort=True)
-    done = client.post(f"/v1/datasets/{dataset_id}/purchase", json={"expected_price": price})
+    done = client.post(f"/v1/datasets/{dataset_id}/purchase", json={"expected_price": price,
+                                                                          "expected_license": d["license"]})
     console.print(f"[green]Bought[/green] {dataset_id}. Balance: {money(done.get('balance'))}")
     console.print(f"Download it: udcli dataset download {dataset_id}")
 
@@ -234,13 +272,26 @@ def _resolve_hf_write_token(explicit: str | None) -> str:
 @app.command("upload")
 def dataset_upload(
     source: Path = typer.Argument(..., help="a dataset folder, or a .zip / .tar / .tar.gz archive"),
-    license: str = typer.Option(..., "--license", help="terms of use, e.g. CC-BY-4.0"),
+    license: Optional[str] = typer.Option(
+        None, "--license", help=f"terms of use; default: {COMMERCIAL_LICENSE} for a paid dataset, CC-BY-4.0 for a free one"),
+    sample_license: Optional[str] = typer.Option(
+        None, "--sample-license", help="terms of the public sample (--hf-repo); default: CC-BY-4.0 when the dataset "
+                                       f"is under {COMMERCIAL_LICENSE}, else the dataset's license"),
     price: str = typer.Option(..., "--price", help="price in US dollars, e.g. 12.50; 0 is free"),
     dataset_id: Optional[str] = typer.Option(None, "--id", help="default: the folder or file name"),
     name: Optional[str] = typer.Option(None, "--name", help="display name; default: the id"),
     description: str = typer.Option("", "--description"),
-    robot: str = typer.Option("", "--robot"),
-    robot_type: str = typer.Option("", "--robot-type"),
+    robot: str = typer.Option("", "--robot", help="e.g. franka-panda; default: robot_type in meta/info.json"),
+    robot_type: str = typer.Option("", "--robot-type", help=f"{ROBOT_TYPE_HELP}; filled in for a robot we know"),
+    gripper: str = typer.Option("", "--gripper", help="e.g. robotiq-2f85"),
+    task: list[str] = typer.Option(
+        [], "--task", help=f"{TASK_HELP} (repeatable; default: read from the instructions in meta/tasks.jsonl)"),
+    camera: list[str] = typer.Option(
+        [], "--camera", help=f"{CAMERA_HELP} (repeatable; default: read from the camera names)"),
+    environment: list[str] = typer.Option([], "--environment", help=f"{ENVIRONMENT_HELP} (repeatable)"),
+    action_space: str = typer.Option(
+        "", "--action-space", help=f"{ACTION_HELP}; default: joint_pos when the action names say so"),
+    data_format: str = typer.Option("", "--data-format", help=f"{FORMAT_HELP}; default: lerobot for a LeRobot folder"),
     modality: str = typer.Option("", "--modality"),
     origin: str = typer.Option("synthetic", "--origin", help="how the data was produced: synthetic|real|hybrid"),
     preview_url: Optional[str] = typer.Option(
@@ -284,6 +335,10 @@ def dataset_upload(
     if (hf_repo or auto_media) and not source.is_dir():
         raise DatasetError("--hf-repo and --auto-media require a dataset folder rather than a pre-built archive")
     price_base = price_to_micro_usd(price)
+    license = license or (COMMERCIAL_LICENSE if price_base else "CC-BY-4.0")
+    if price_base and license.lower() in OPEN_LICENSES:
+        console.print(f"[yellow]Under {license} any buyer may publish this paid dataset for free. "
+                      f"{COMMERCIAL_LICENSE} does not allow that.[/yellow]")
     explicit_info = _info_items(info)
 
     normalized_hf: str | None = None
@@ -316,11 +371,13 @@ def dataset_upload(
     excluded_media = {p.resolve() for p in (thumbnail, video) if p is not None}
     insp = dataset_sample.inspect_folder(source, exclude=excluded_media) if source.is_dir() else None
     merged_info = {**(insp.auto_info if insp else {}), **explicit_info}
-    inferred_robot_type = robot_type or (
-        str(insp.info_json["robot_type"])
-        if insp and isinstance(insp.info_json.get("robot_type"), str) and not robot
-        else ""
-    )
+    # LeRobot's `robot_type` is the robot's name (franka_2f85). The API works out the type and gripper from it.
+    if not robot and insp and isinstance(insp.info_json.get("robot_type"), str):
+        robot = insp.info_json["robot_type"][:64]
+    tasks = task or (insp.tasks if insp else [])
+    views = camera or (insp.camera_views if insp else [])
+    action_space = action_space or (insp.action_space if insp else "")
+    data_format = data_format or (insp.data_format if insp else "")
 
     with tempfile.TemporaryDirectory(prefix="udcli-preview-") as preview_tmp:
         tmp_root = Path(preview_tmp)
@@ -352,9 +409,10 @@ def dataset_upload(
                 dataset_id=dataset_id,
                 name=display_name,
                 description=description,
-                license_name=license,
+                license_name=sample_license or ("CC-BY-4.0" if license == COMMERCIAL_LICENSE else license),
+                full_license=license,
                 robot=robot,
-                robot_type=inferred_robot_type,
+                robot_type=robot_type,
                 modality=modality,
                 info=merged_info,
                 full_size_bytes=raw_folder_bytes,
@@ -394,7 +452,13 @@ def dataset_upload(
             "description": description,
             "license": license,
             "robot": robot,
-            "robot_type": inferred_robot_type,
+            "robot_type": robot_type,
+            "gripper": gripper,
+            "tasks": tasks,
+            "camera_views": views,
+            "environments": environment,
+            "action_space": action_space,
+            "data_format": data_format,
             "modality": modality,
             "origin": origin,
             "preview_url": preview_url,
@@ -514,13 +578,21 @@ def dataset_set_price(dataset_id: str, price: str = typer.Argument(..., help="pr
 @app.command("edit")
 def dataset_edit(dataset_id: str, name: Optional[str] = None, description: Optional[str] = None,
                  license: Optional[str] = typer.Option(None, "--license"), robot: Optional[str] = None,
-                 robot_type: Optional[str] = None, modality: Optional[str] = None,
+                 robot_type: Optional[str] = typer.Option(None, help=ROBOT_TYPE_HELP), gripper: Optional[str] = None,
+                 task: list[str] = typer.Option([], "--task", help=f"{TASK_HELP}; replaces the tasks"),
+                 camera: list[str] = typer.Option([], "--camera", help=f"{CAMERA_HELP}; replaces the camera views"),
+                 environment: list[str] = typer.Option([], "--environment", help=f"{ENVIRONMENT_HELP}; replaces them"),
+                 action_space: Optional[str] = typer.Option(None, "--action-space", help=ACTION_HELP),
+                 data_format: Optional[str] = typer.Option(None, "--data-format", help=FORMAT_HELP),
+                 modality: Optional[str] = None,
                  origin: Optional[str] = typer.Option(None, help="real|synthetic|hybrid"),
                  preview_url: Optional[str] = typer.Option(None, "--preview-url", help="'' removes the link"),
                  info: list[str] = typer.Option([], "--info", help="key=value; replaces the facts")) -> None:
     """Edit catalog text (a super admin any dataset; an admin their own until it is approved)."""
     fields = {"name": name, "description": description, "license": license, "robot": robot,
-              "robot_type": robot_type, "modality": modality, "origin": origin, "preview_url": preview_url}
+              "robot_type": robot_type, "gripper": gripper, "tasks": task or None, "camera_views": camera or None,
+              "environments": environment or None, "action_space": action_space, "data_format": data_format,
+              "modality": modality, "origin": origin, "preview_url": preview_url}
     body = {k: v for k, v in fields.items() if v is not None}
     if info:
         body["info"] = _info_items(info)

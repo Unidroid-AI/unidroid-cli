@@ -174,6 +174,7 @@ Robot datasets for training VLA models. Anyone can browse; buying and downloadin
 
 ```bash
 udcli dataset list [--search franka] [--free] [--sort popular]
+udcli dataset list --robot franka-panda --task stacking --camera wrist --min-hours 5
 udcli dataset info franka-pick-place-v1
 udcli dataset buy franka-pick-place-v1                       # pays from your balance
 udcli dataset download franka-pick-place-v1 [--out ./data] [--extract]
