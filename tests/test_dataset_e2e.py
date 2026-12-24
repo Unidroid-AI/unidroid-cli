@@ -97,7 +97,14 @@ def test_dataset_lifecycle_through_the_cli(backend, tmp_path: Path, monkeypatch:
     out = run("dataset", "download", "robot-demo", "--out", str(tmp_path / "dl"), ok=False)
     assert out.exit_code == 1 and "purchase required" in failure(out)
     out = run("dataset", "buy", "robot-demo", "--yes", ok=False)
-    assert out.exit_code == 1 and "not enough balance" in failure(out)
+    assert out.exit_code == 1 and "not enough balance" in failure(out) and "by card" not in failure(out)
+    monkeypatch.setenv("UNIDROID_STRIPE_MODE", "fake")
+    monkeypatch.setenv("UNIDROID_CARD_MIN_USD", "0.5")
+    get_settings.cache_clear()
+    out = run("dataset", "buy", "robot-demo", "--yes", ok=False)
+    assert out.exit_code == 1 and "unidroid.ai/datasets/robot-demo" in "".join(failure(out).split())
+    monkeypatch.delenv("UNIDROID_STRIPE_MODE")
+    get_settings.cache_clear()
     from unidroid_backend.db import get_sessionmaker
     from unidroid_backend.services import ledger
 

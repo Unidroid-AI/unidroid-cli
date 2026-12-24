@@ -216,7 +216,9 @@ def dataset_buy(dataset_id: str, yes: bool = typer.Option(False, "--yes", "-y", 
                   + (" (https://unidroid.ai/licenses/commercial)" if d["license"] == COMMERCIAL_LICENSE else ""),
                   markup=False)
     if price > balance:
-        raise DatasetError("not enough balance. Add funds: `udcli account deposit`")
+        by_card = (f". Or pay by card: https://unidroid.ai/datasets/{dataset_id}"
+                   if (d.get("card") or {}).get("accepted") else "")
+        raise DatasetError(f"not enough balance. Add funds: `udcli account deposit`{by_card}")
     if not yes:
         typer.confirm("Buy this dataset?", abort=True)
     done = client.post(f"/v1/datasets/{dataset_id}/purchase", json={"expected_price": price,
