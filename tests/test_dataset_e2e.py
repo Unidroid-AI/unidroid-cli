@@ -163,16 +163,16 @@ def test_upload_resumes_after_an_interruption(backend, tmp_path: Path, monkeypat
     root = signup(client, ADMIN)
     login_as(client, root["token"])
     folder = make_folder(tmp_path / "big-demo")  # about 3 MB: three 1 MiB parts
-    from unidroid_cli import uploads
+    from udbench import transfer
 
-    real = uploads._put_part
+    real = transfer._put_part
 
     def flaky(client, path, number, part_size, url, attempts, refresh):
         if number == 3:
-            raise uploads.PartUploadError(number, "connection dropped")
+            raise transfer.PartUploadError(number, "connection dropped")
         return real(client, path, number, part_size, url, attempts, refresh)
 
-    monkeypatch.setattr(uploads, "_put_part", flaky)
+    monkeypatch.setattr(transfer, "_put_part", flaky)
     args = ("dataset", "upload", str(folder), "--license", "MIT", "--price", "0", "--jobs", "1", "--confirm-rights")
     out = run(*args, ok=False)
     assert out.exit_code == 1 and "connection dropped" in failure(out)
@@ -180,7 +180,7 @@ def test_upload_resumes_after_an_interruption(backend, tmp_path: Path, monkeypat
         "Authorization": f"Bearer {api_key(client, root['token'])}"}).json()
     assert state["dataset"]["status"] == "uploading" and len(state["uploaded_parts"]) == 2
 
-    monkeypatch.setattr(uploads, "_put_part", real)
+    monkeypatch.setattr(transfer, "_put_part", real)
     out = run(*args)
     assert "Resuming: 2/3 parts already stored" in out.output and "big-demo: approved" in out.output
     assert client.get("/v1/datasets/big-demo").json()["price"]["amount"] == 0

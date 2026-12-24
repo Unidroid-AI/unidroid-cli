@@ -13,7 +13,7 @@ import pytest
 import typer
 from typer.testing import CliRunner
 
-from unidroid_cli import cli, config, hfrepo, http, uploads
+from unidroid_cli import cli, config, hfrepo, http
 from unidroid_cli.commands import submission
 from unidroid_cli.safe_extract import UnsafeArchive, safe_extract
 
@@ -79,61 +79,6 @@ def test_push_weights_announces_files_it_will_delete(monkeypatch: pytest.MonkeyP
 
 # ------------------------------------------------------------------ uploader
 
-def _client(handler) -> httpx.Client:
-    return httpx.Client(transport=httpx.MockTransport(handler))
-
-
-def test_upload_parts_retries_and_refreshes_expired_urls(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-    monkeypatch.setattr(uploads.time, "sleep", lambda s: None)
-    archive = tmp_path / "a.bin"
-    archive.write_bytes(b"aaaabbbbcc")
-    seen: list[tuple[str, bytes]] = []
-    failures = {"u1": 1}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        url = str(request.url)
-        seen.append((url, request.content))
-        if url.endswith("/old") :
-            return httpx.Response(403)
-        if failures.get(url.rsplit("/", 1)[-1], 0):
-            failures["u1"] -= 1
-            return httpx.Response(500)
-        return httpx.Response(200, headers={"ETag": f'"etag-{request.content.decode()}"'})
-
-    monkeypatch.setattr(uploads, "raw_client", lambda: _client(handler))
-    done: list[dict] = []
-    parts = uploads.upload_parts(
-        archive, 4, {1: "https://s.test/u1", 2: "https://s.test/old", 3: "https://s.test/u3"},
-        refresh=lambda n: "https://s.test/new", jobs=1, on_part=done.append)
-    assert parts == [{"part_number": 1, "etag": "etag-aaaa"}, {"part_number": 2, "etag": "etag-bbbb"},
-                     {"part_number": 3, "etag": "etag-cc"}]
-    assert len(done) == 3 and ("https://s.test/new", b"bbbb") in seen
-
-
-def test_upload_parts_skips_stored_parts(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-    archive = tmp_path / "a.bin"
-    archive.write_bytes(b"aaaabbbb")
-    sent: list[bytes] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        sent.append(request.content)
-        return httpx.Response(200, headers={"ETag": '"new"'})
-
-    monkeypatch.setattr(uploads, "raw_client", lambda: _client(handler))
-    parts = uploads.upload_parts(archive, 4, {1: "https://s.test/1", 2: "https://s.test/2"}, stored={1: "kept"})
-    assert sent == [b"bbbb"]
-    assert parts == [{"part_number": 1, "etag": "kept"}, {"part_number": 2, "etag": "new"}]
-
-
-def test_upload_parts_gives_up_after_the_attempts(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-    monkeypatch.setattr(uploads.time, "sleep", lambda s: None)
-    archive = tmp_path / "a.bin"
-    archive.write_bytes(b"aaaa")
-    monkeypatch.setattr(uploads, "raw_client", lambda: _client(lambda request: httpx.Response(500)))
-    with pytest.raises(uploads.PartUploadError, match="part 1 failed"):
-        uploads.upload_parts(archive, 4, {1: "https://s.test/1"}, attempts=2)
-
-
 def test_submission_upload_saves_finished_parts(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     archive = tmp_path / "a.bin"
     archive.write_bytes(b"aaaabbbb")
@@ -147,7 +92,7 @@ def test_submission_upload_saves_finished_parts(monkeypatch: pytest.MonkeyPatch,
         sent.append(request.content)
         return httpx.Response(200, headers={"ETag": f'"{request.content.decode()}"'})
 
-    monkeypatch.setattr(uploads, "raw_client", lambda: _client(handler))
+    monkeypatch.setattr(http, "TRANSPORT", httpx.MockTransport(handler))
     first = submission._upload_parts(info, archive, state_file)
     assert json.loads(state_file.read_text())["parts"] == {"1": "aaaa", "2": "bbbb"}
     sent.clear()

@@ -21,7 +21,8 @@ from fastapi.testclient import TestClient  # noqa: E402
 from typer.testing import CliRunner  # noqa: E402
 
 from test_agent import make_submission  # noqa: E402
-from unidroid_cli import bench, cli, hfrepo, http, wallet  # noqa: E402
+from udbench import BundleError  # noqa: E402
+from unidroid_cli import cli, hfrepo, http, wallet  # noqa: E402
 
 ADMIN = "admin@unidroid.test"
 
@@ -168,12 +169,14 @@ def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     # An isaac-eval bundle hosted on Unidroid, laid out like an EnvHub environment but not on EnvHub. The CLI
     # refuses it before sending anything while benchmark.yaml is missing; the server accepts the complete one.
     hosted = write_bundle(tmp_path / "ft-hosted", "franka-hosted", fmt="isaac-eval")
+    (hosted / ".env").write_text("HF_TOKEN=secret")
     refused = run("bench", "upload", str(hosted), "--visibility", "public", ok=False)
-    assert isinstance(refused.exception, bench.BenchError) and "benchmark.yaml" in str(refused.exception)
+    assert isinstance(refused.exception, BundleError) and "benchmark.yaml" in str(refused.exception)
     assert "franka-hosted" not in run("bench", "status").output
     (hosted / "benchmark.yaml").write_text("tasks: []\n")
     assert "ok franka-hosted" in run("bench", "check", str(hosted)).output
-    assert "pending_review" in run("bench", "upload", str(hosted), "--visibility", "public").output
+    sent = run("bench", "upload", str(hosted), "--visibility", "public").output
+    assert "pending_review" in sent and "Left out: .env" in sent
     r = client.post("/v1/admin/benchmarks/franka-hosted/accept", headers=admin, json={"visibility": "public"})
     assert r.json()["state"] == "public_live" and r.json()["source"]["kind"] == "hosted"
 
@@ -286,5 +289,7 @@ def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     run("bench", "download", "franka-hosted")
     cached = tmp_path / "home" / "bench-cache" / "franka-hosted"
     assert (cached / "bundle" / "benchmark.yaml").is_file() and (cached / "bundle" / "manifest.yaml").is_file()
+    assert not (cached / "bundle" / ".env").exists()
     assert json.loads((cached / "meta.json").read_text())["source"] == "hosted"
+    assert "ok franka-hosted" in run("bench", "verify", "franka-hosted").output
     assert listed["franka-hosted"] == {"kind": "hosted", "envhub_env_id": None}

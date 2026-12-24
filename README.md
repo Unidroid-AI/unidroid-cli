@@ -48,7 +48,7 @@ ask first; pass `--yes` / `-y` to skip.
 | `account` | `balance`, `deposit`, `deposits`, `fund`, `ledger` | USD balance, adding funds (TAO, SN131 gamma, USDC on Base) |
 | `challenge` | `list`, `show`, `leaderboard` | Browsing challenges |
 | `submission` | `init`, `hash`, `push`, `check`, `submit`, `resume`, `list`, `show` | Your entries |
-| `bench` | `list`, `info`, `download`, `check`, `upload`, `link`, `status`, `cache` | BenchHub benchmarks |
+| `bench` | `list`, `info`, `download`, `check`, `upload`, `link`, `link-local`, `verify`, `status`, `cache` | BenchHub benchmarks |
 | `dataset` | `list`, `info`, `mine`, `buy`, `download`, plus admin upload and review | Datasets for sale |
 | `validator` | `pending`, `fetch` | Validator accounts |
 
@@ -150,6 +150,8 @@ this hotkey already evaluated are skipped (HTTP 409).
 udcli bench list [--category manipulation] [--visibility public]
 udcli bench info libero-spatial
 udcli bench download libero-spatial       # sha256-verified, cached
+udcli bench verify                        # are the cached files still as downloaded?
+udcli bench link-local ./my-bench         # use a local folder under its id, without copying it
 udcli bench check ./my-bench              # what the server checks on upload; no login
 udcli bench upload ./my-bench --visibility private [--thumbnail cover.png]   # team role
 udcli bench link franka-tabletop-v13 --visibility private                   # admin only
@@ -167,6 +169,9 @@ never need an EnvHub API key. Linking is admin only.
 A bundle needs `manifest.yaml` with `id`, `name`, `category`, `format`, `description` (optional: `robot`,
 `robot_type`). Benchmark ids are immutable, so put any revision in the id. For `isaac-eval` benchmarks off EnvHub,
 use `format: isaac-eval` with `benchmark.yaml` beside the manifest and the task's assets.
+
+`upload` leaves out `.env` files, `.git`, virtual environments and caches such as `__pycache__`, and lists what it left
+out. A folder that contains links is refused: put copies of the files in it.
 
 ## Datasets
 

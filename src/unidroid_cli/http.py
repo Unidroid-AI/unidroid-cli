@@ -81,6 +81,6 @@ class Api:
         return self.request("DELETE", path, **kwargs)
 
 
-def raw_client(timeout: float = 600) -> httpx.Client:
+def raw_client(timeout: float | httpx.Timeout = 600) -> httpx.Client:
     """Client for presigned storage URLs (no Unidroid auth headers)."""
     return httpx.Client(timeout=timeout, transport=TRANSPORT, follow_redirects=True)

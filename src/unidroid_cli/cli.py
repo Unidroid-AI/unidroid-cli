@@ -7,8 +7,9 @@ from typing import Optional
 import click
 import typer
 from typer.core import TyperGroup
+from udbench import BenchHubError
 
-from . import __version__, agent, bench, dataset, hfrepo, wallet
+from . import __version__, agent, dataset, hfrepo, wallet
 from ._common import CONTEXT, STATE, console, err
 from .commands import account, auth, challenge, submission, validator
 from .commands import bench as bench_cmd
@@ -95,7 +96,7 @@ def main() -> None:
     except ApiError as exc:
         err.print(f"[red]Error:[/red] {exc.detail}")
         raise SystemExit(1) from None
-    except (wallet.WalletError, bench.BenchError, dataset.DatasetError, hfrepo.HfRepoError) as exc:
+    except (wallet.WalletError, BenchHubError, dataset.DatasetError, hfrepo.HfRepoError) as exc:
         err.print(f"[red]Error:[/red] {exc}")
         raise SystemExit(1) from None
     except agent.AgentError as exc:

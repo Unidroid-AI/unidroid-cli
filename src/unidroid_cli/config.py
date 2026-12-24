@@ -79,7 +79,3 @@ def api_url(override: str | None = None) -> str:
 
 def api_key(override: str | None = None) -> str | None:
     return override or os.environ.get("UNIDROID_API_KEY") or load_credentials().get("api_key")
-
-
-def bench_cache_dir(override: str | None = None) -> Path:
-    return Path(override or os.environ.get("UNIDROID_CACHE_DIR") or home() / "bench-cache")
