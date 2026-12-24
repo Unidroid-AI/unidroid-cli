@@ -1,4 +1,4 @@
-"""BenchHub client: cached downloads (sha256-verified), multipart uploads and Nepher EnvHub links."""
+"""BenchHub client: cached downloads (sha256-verified), multipart uploads and EnvHub links."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from .http import Api
 MANIFEST = "manifest.yaml"
 BENCHMARK = "benchmark.yaml"
 REQUIRED_KEYS = ("id", "name", "category", "format", "description")
-# Formats isaac-eval runs the way it runs a Nepher EnvHub environment. Keep in step with ISAAC_FORMATS in
+# Formats isaac-eval runs the way it runs an EnvHub environment. Keep in step with ISAAC_FORMATS in
 # unidroid_backend.services.bundle_check, which makes the same checks when the upload is verified.
 ISAAC_FORMATS = frozenset({"isaac-eval"})
 
@@ -115,7 +115,7 @@ def read_manifest_file(path: Path) -> dict:
 
 
 def link(api: Api, env_id: str, visibility: str) -> dict:
-    """Register a Nepher EnvHub environment as a benchmark. The server reads its manifest.yaml and pins the sha256."""
+    """Register an EnvHub environment as a benchmark. The server reads its manifest.yaml and pins the sha256."""
     return api.post("/v1/benchmarks/links", json={"envhub_env_id": env_id, "visibility": visibility})
 
 
@@ -131,7 +131,7 @@ def make_zip(folder: Path, out: Path, thumbnail: Path | None = None) -> None:
 def preflight(folder: Path, manifest: dict) -> list[str]:
     """What would make the server refuse this folder as a bundle, so it fails before anything is zipped or sent.
 
-    An ``isaac-eval`` bundle is laid out like a Nepher EnvHub environment: ``benchmark.yaml`` sits next to
+    An ``isaac-eval`` bundle is laid out like an EnvHub environment: ``benchmark.yaml`` sits next to
     ``manifest.yaml``. Other formats need nothing more than the manifest, which ``read_manifest`` has checked."""
     if str(manifest.get("format") or "").strip().lower() not in ISAAC_FORMATS:
         return []

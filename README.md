@@ -156,7 +156,7 @@ udcli bench link franka-tabletop-v13 --visibility private                   # ad
 ```
 
 A benchmark is either uploaded to R2 or linked from an EnvHub environment. Downloads work the same for both and you
-never need a Nepher API key. Linking is admin only.
+never need an EnvHub API key. Linking is admin only.
 
 | Visibility | Who can download |
 |---|---|

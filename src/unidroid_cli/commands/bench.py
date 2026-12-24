@@ -93,18 +93,18 @@ def bench_check(folder: Path) -> None:
     """Check a bundle folder before uploading it. No login and nothing is sent.
 
     Runs the checks the server makes when an upload is verified: a valid manifest.yaml and, for
-    `format: isaac-eval` (laid out like a Nepher EnvHub environment), a benchmark.yaml beside it."""
+    `format: isaac-eval` (laid out like an EnvHub environment), a benchmark.yaml beside it."""
     manifest = bench.check(folder)
     console.print(f"[green]ok[/green] {manifest['id']} ({manifest['format']})")
 
 
 @app.command("link")
-def bench_link(envhub_env_id: str = typer.Argument(..., help="Nepher EnvHub environment id"),
+def bench_link(envhub_env_id: str = typer.Argument(..., help="EnvHub environment id"),
                visibility: str = typer.Option(..., help="public|private")) -> None:
-    """Register a Nepher EnvHub environment as a benchmark (admin only).
+    """Register an EnvHub environment as a benchmark (admin only).
 
     The bundle stays on EnvHub. Its manifest.yaml becomes the BenchHub record, and BenchHub pins
-    the current sha256. You need no Nepher API key.
+    the current sha256. You need no EnvHub API key.
     """
     if visibility not in ("public", "private"):
         raise ApiError(400, "--visibility must be public or private")

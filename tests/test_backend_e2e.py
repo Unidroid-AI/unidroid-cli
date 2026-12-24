@@ -148,7 +148,7 @@ def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
                     json={"visibility": "public"})
     assert r.json()["state"] == "public_live"
 
-    # An admin links a Nepher EnvHub environment; the bundle stays on (fake) EnvHub.
+    # An admin links an EnvHub environment; the bundle stays on (fake) EnvHub.
     from unidroid_backend.services.envhub import get_envhub
 
     bundle = tmp_path / "ft.zip"
@@ -272,7 +272,7 @@ def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert "validators/team only" in denied.exception.detail
     assert "cannot download" in run("bench", "info", "libero-hidden").output
 
-    # EnvHub-linked bundles download the same way, through the API, with no Nepher key on this machine.
+    # EnvHub-linked bundles download the same way, through the API, with no EnvHub key on this machine.
     run("bench", "download", "franka-tabletop-v13")
     cached = tmp_path / "home" / "bench-cache" / "franka-tabletop-v13"
     assert (cached / "bundle" / "benchmark.yaml").is_file()
@@ -282,7 +282,7 @@ def test_cli_end_to_end(backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert listed["franka-tabletop-v13"] == {"kind": "envhub", "envhub_env_id": "franka-tabletop-v13"}
     assert listed["libero-public"]["kind"] == "hosted"
 
-    # The hosted isaac-eval bundle arrives exactly as the EnvHub one does: the same files, no Nepher involved.
+    # The hosted isaac-eval bundle arrives exactly as the EnvHub one does: the same files, no EnvHub involved.
     run("bench", "download", "franka-hosted")
     cached = tmp_path / "home" / "bench-cache" / "franka-hosted"
     assert (cached / "bundle" / "benchmark.yaml").is_file() and (cached / "bundle" / "manifest.yaml").is_file()
