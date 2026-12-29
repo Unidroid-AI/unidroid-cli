@@ -60,13 +60,18 @@ def test_dataset_lifecycle_through_the_cli(backend, tmp_path: Path, monkeypatch:
     root = signup(client, ADMIN)
     admin = signup(client, "admin@x.test")
     buyer = signup(client, "buyer@x.test")
-    role(client, root["token"], admin, "admin")
     folder = make_folder(tmp_path / "robot-demo")
 
-    # A regular account cannot upload; an admin can, and the dataset waits for a super admin.
+    # A regular account cannot upload; a team or an admin can, and the dataset waits for a super admin.
     login_as(client, buyer["token"])
     out = run("dataset", "upload", str(folder), "--license", "MIT", "--price", "0.5", "--confirm-rights", ok=False)
-    assert out.exit_code == 1 and "only admins and super admins" in failure(out)
+    assert out.exit_code == 1 and "only teams and admins" in failure(out)
+    role(client, root["token"], admin, "team")  # one account in turn: signups are rate limited
+    login_as(client, admin["token"])
+    out = run("dataset", "upload", str(folder), "--id", "team-demo", "--license", "MIT", "--price", "0.5", "--confirm-rights")
+    assert "team-demo: pending_approval" in out.output
+    assert "team-demo" in run("dataset", "uploads").output
+    role(client, root["token"], admin, "admin")
     login_as(client, admin["token"])
     out = run("dataset", "upload", str(folder), "--license", "MIT", "--price", "0.5", "--name", "Robot [demo]",
               "--preview-url", LINK, "--info", "episodes=12", "--confirm-rights")

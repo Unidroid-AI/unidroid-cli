@@ -49,7 +49,7 @@ ask first; pass `--yes` / `-y` to skip.
 | `challenge` | `list`, `show`, `leaderboard` | Browsing challenges |
 | `submission` | `init`, `hash`, `push`, `check`, `submit`, `resume`, `list`, `show` | Your entries |
 | `bench` | `list`, `info`, `download`, `check`, `upload`, `link`, `link-local`, `verify`, `status`, `cache` | BenchHub benchmarks |
-| `dataset` | `list`, `info`, `mine`, `buy`, `download`, plus admin upload and review | Datasets for sale |
+| `dataset` | `list`, `info`, `mine`, `buy`, `download`, plus team and admin upload, and review | Datasets for sale |
 | `validator` | `pending`, `fetch` | Validator accounts |
 
 ## Miner quick start
@@ -186,9 +186,9 @@ udcli dataset download franka-pick-place-v1 [--out ./data] [--extract]
 ```
 
 Downloads resume and are checked against the published sha256. Archives unpack safely: nothing leaves the target folder.
-Admins upload and price datasets in US dollars (`dataset upload --price 12.50`, `set-price`, `media`, `uploads`); a
-super admin approves an admin's
-upload (`pending`, `approve`, `reject`, `archive`). `upload --hf-repo` publishes a free public sample to Hugging Face
+Teams and admins upload and price datasets in US dollars (`dataset upload --price 12.50`, `set-price`, `media`,
+`uploads`); a super admin approves their uploads (`pending`, `approve`, `reject`, `archive`). A team can change only its
+own uploads, until they are approved. `upload --hf-repo` publishes a free public sample to Hugging Face
 with your local token after you confirm; run `udcli dataset upload -h` for sampling options.
 
 ## Development

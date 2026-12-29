@@ -1,4 +1,4 @@
-"""udcli dataset: browse, buy and download datasets; upload, attach media/samples, and review them (admins)."""
+"""udcli dataset: browse, buy and download datasets; upload, attach media/samples, and review them (teams and admins)."""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ from .._common import YES, Table, amount, api, confirm, console, emit_json, err,
 from ..dataset import DatasetError, human_size, price_to_micro_usd
 from ..http import ApiError
 
-app = group("Datasets for sale. Anyone can browse; buying and downloading need a login; admins upload.")
+app = group("Datasets for sale. Anyone can browse; buying and downloading need a login; teams and admins upload.")
 
 STATE_HELP = {
     "uploading": "upload not finished",
@@ -242,7 +242,7 @@ def dataset_download(dataset_id: str,
         console.print(f"unpacked to {folder}")
 
 
-# ---------------------------------------------------------------- upload and media (admin)
+# ---------------------------------------------------------------- upload and media (team, admin)
 
 def _slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:64]
@@ -330,7 +330,7 @@ def dataset_upload(
     """Upload a dataset, optionally pushing an N-episode Hugging Face sample and attaching a thumbnail & clip.
 
     Run the same command again to resume an interrupted upload. A super admin's dataset goes on sale once it
-    verifies; an admin's waits for a super admin to approve it.
+    verifies; a team's or an admin's waits for a super admin to approve it.
     """
     if not source.exists():
         raise DatasetError(f"{source} not found")
@@ -360,8 +360,8 @@ def dataset_upload(
     client = api()
     dataset_id = dataset_id or _slug(source.resolve().name.split(".")[0])
     display_name = name or dataset_id
-    if client.get("/v1/auth/me")["role"] not in ("admin", "super_admin"):  # before hashing gigabytes
-        raise DatasetError("only admins and super admins can upload datasets")
+    if client.get("/v1/auth/me")["role"] not in ("team", "admin", "super_admin"):  # before hashing gigabytes
+        raise DatasetError("only teams and admins can upload datasets")
     if normalized_hf:
         resolved_hf_token = _resolve_hf_write_token(hf_token)
 
@@ -369,7 +369,7 @@ def dataset_upload(
         typer.confirm("Do you confirm you have the right to sell this data and that it holds no personal "
                       "information its subjects have not agreed to share?", abort=True)
 
-    # Exclude explicit thumbnail/video files if the admin placed them inside the dataset folder.
+    # Exclude explicit thumbnail/video files if the uploader placed them inside the dataset folder.
     excluded_media = {p.resolve() for p in (thumbnail, video) if p is not None}
     insp = dataset_sample.inspect_folder(source, exclude=excluded_media) if source.is_dir() else None
     merged_info = {**(insp.auto_info if insp else {}), **explicit_info}
@@ -511,7 +511,7 @@ def dataset_media(
     remove_thumbnail: bool = typer.Option(False, "--remove-thumbnail", help="delete the cover image"),
     remove_video: bool = typer.Option(False, "--remove-video", help="delete the preview clip"),
 ) -> None:
-    """Upload, replace or remove a dataset's thumbnail image and short preview video clip (admin)."""
+    """Upload, replace or remove a dataset's thumbnail image and short preview video clip (admin; a team its own until approved)."""
     if thumbnail and remove_thumbnail:
         raise DatasetError("pass either --thumbnail or --remove-thumbnail, not both")
     if video and remove_video:
@@ -550,7 +550,7 @@ def _print_outcome(d: dict) -> None:
 
 @app.command("uploads")
 def dataset_uploads(as_json: bool = typer.Option(False, "--json")) -> None:
-    """Your uploads and where each one stands (admin)."""
+    """Your uploads and where each one stands (team, admin)."""
     rows = api().get("/v1/account/dataset-uploads")
     if as_json:
         return emit_json(rows)
@@ -563,7 +563,7 @@ def dataset_uploads(as_json: bool = typer.Option(False, "--json")) -> None:
 
 @app.command("discard")
 def dataset_discard(dataset_id: str, yes: bool = YES) -> None:
-    """Throw away your unfinished, invalid or rejected upload (admin)."""
+    """Throw away your unfinished, invalid or rejected upload (team, admin)."""
     confirm(f"Discard the upload {dataset_id}?", yes)
     api().delete(f"/v1/datasets/uploads/{dataset_id}")
     console.print(f"Discarded {dataset_id}.")
@@ -571,7 +571,7 @@ def dataset_discard(dataset_id: str, yes: bool = YES) -> None:
 
 @app.command("set-price")
 def dataset_set_price(dataset_id: str, price: str = typer.Argument(..., help="price in US dollars, e.g. 12.50; 0 is free")) -> None:
-    """Change a dataset's price (admin). People who already bought it keep their copy."""
+    """Change a dataset's price (admin; a team its own until approved). People who already bought it keep their copy."""
     client = api()
     d = client.put(f"/v1/datasets/{dataset_id}/price", json={"price": price_to_micro_usd(price)})
     console.print(f"{d['id']}: {_price(d)}")
@@ -590,7 +590,7 @@ def dataset_edit(dataset_id: str, name: Optional[str] = None, description: Optio
                  origin: Optional[str] = typer.Option(None, help="real|synthetic|hybrid"),
                  preview_url: Optional[str] = typer.Option(None, "--preview-url", help="'' removes the link"),
                  info: list[str] = typer.Option([], "--info", help="key=value; replaces the facts")) -> None:
-    """Edit catalog text (a super admin any dataset; an admin their own until it is approved)."""
+    """Edit catalog text (an admin any dataset; a team its own until it is approved)."""
     fields = {"name": name, "description": description, "license": license, "robot": robot,
               "robot_type": robot_type, "gripper": gripper, "tasks": task or None, "camera_views": camera or None,
               "environments": environment or None, "action_space": action_space, "data_format": data_format,
