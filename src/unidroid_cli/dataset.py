@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import tarfile
 import time
 import zipfile
 from collections.abc import Callable, Iterator
@@ -11,7 +12,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from fnmatch import fnmatch
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import httpx
 
@@ -78,9 +79,9 @@ def sha256_file(path: Path, progress: Progress | None = None) -> str:
 
 # ---------------------------------------------------------------- download
 
-def _mint(api: Api, dataset_id: str) -> dict:
+def _mint(api: Api, dataset_id: str, version: str | None = None) -> dict:
     try:
-        return api.get(f"/v1/datasets/{dataset_id}/download")
+        return api.get(f"/v1/datasets/{dataset_id}/download", params={"version": version} if version else None)
     except ApiError as exc:
         if exc.status == 403 and exc.detail == "purchase required":
             raise DatasetError(f"purchase required: run `udcli dataset buy {dataset_id}` first") from None
@@ -99,7 +100,7 @@ def _hash_prefix(path: Path, digest, progress: Progress | None = None, total: in
 
 
 def _fetch(api: Api, dataset_id: str, info: dict, dest: Path, progress: Progress | None, attempts: int,
-           on_phase: Phase | None = None) -> None:
+           on_phase: Phase | None = None, version: str | None = None) -> None:
     """Stream the archive into ``<name>.part``, resuming after a dropped connection or an earlier run."""
     part = dest.with_name(dest.name + ".part")
     total, digest, offset, failures = int(info["size_bytes"]), hashlib.sha256(), 0, 0
@@ -119,7 +120,10 @@ def _fetch(api: Api, dataset_id: str, info: dict, dest: Path, progress: Progress
             try:
                 with client.stream("GET", info["url"], headers={"Range": f"bytes={offset}-"} if offset else {}) as resp:
                     if resp.status_code in (401, 403):  # the link expired: ask for a new one
-                        info = _mint(api, dataset_id)
+                        fresh = _mint(api, dataset_id, version)
+                        if fresh["sha256"] != info["sha256"]:  # a new version came out meanwhile
+                            raise DatasetError("a new version was published during the download; run the command again")
+                        info = fresh
                     elif resp.status_code >= 400:
                         raise DatasetError(f"download failed with HTTP {resp.status_code}")
                     else:
@@ -151,9 +155,9 @@ def _fetch(api: Api, dataset_id: str, info: dict, dest: Path, progress: Progress
 
 
 def download(api: Api, dataset_id: str, out_dir: Path, *, force: bool = False, progress: Progress | None = None,
-             attempts: int = 5, on_phase: Phase | None = None) -> Path:
+             attempts: int = 5, on_phase: Phase | None = None, version: str | None = None) -> Path:
     """Download the archive into ``out_dir`` and return its path. An intact earlier copy is reused."""
-    info = _mint(api, dataset_id)
+    info = _mint(api, dataset_id, version)
     out_dir.mkdir(parents=True, exist_ok=True)
     dest = out_dir / Path(info["filename"]).name
     if not force and dest.is_file() and dest.stat().st_size == info["size_bytes"]:
@@ -161,16 +165,31 @@ def download(api: Api, dataset_id: str, out_dir: Path, *, force: bool = False, p
             on_phase("checking the existing copy")
         if sha256_file(dest, progress) == info["sha256"]:
             return dest
-    _fetch(api, dataset_id, info, dest, progress, attempts, on_phase)
+    _fetch(api, dataset_id, info, dest, progress, attempts, on_phase, version)
     return dest
 
 
 def extract(archive: Path, target: Path) -> Path:
     """Unpack into ``target`` (created if needed), refusing anything that would land outside it."""
     try:
+        if _wrapped_in(archive, target.name):  # it brings the folder along: do not put one inside the other
+            safe_extract(archive, target.parent)
+            return target
         return safe_extract(archive, target)
     except UnsafeArchive as exc:
         raise DatasetError(str(exc)) from None
+
+
+def _wrapped_in(archive: Path, name: str) -> bool:
+    """Whether everything in the archive lies in one folder called ``name``."""
+    if zipfile.is_zipfile(archive):
+        with zipfile.ZipFile(archive) as zf:
+            names = zf.namelist()
+    else:
+        with tarfile.open(archive) as tar:
+            names = tar.getnames()
+    paths = [p for p in (PurePosixPath(n).parts for n in names) if p]
+    return any(len(p) > 1 for p in paths) and all(p[0] == name and ".." not in p for p in paths)
 
 
 # ---------------------------------------------------------------- archive & upload
@@ -264,56 +283,61 @@ def _folder_fingerprint(folder: Path, files: list[Path]) -> str:
     return digest.hexdigest()
 
 
-def _resumable(api: Api, dataset_id: str, sha: str, size: int) -> dict | None:
+def _resumable(api: Api, item: str, sha: str, size: int) -> dict | None:
     """The open upload of this very archive, if there is one: the stored parts and the part size."""
     try:
-        status = api.get(f"/v1/datasets/uploads/{dataset_id}")
+        status = api.get(item)
     except ApiError as exc:
         if exc.status == 404:
             return None
         raise
-    d = status["dataset"]
+    d = status.get("dataset", status)  # a new version answers with its own fields
     if d["status"] == "uploading" and d["sha256"] == sha and d["size_bytes"] == size:
         return status
     return None
 
 
 def upload(api: Api, archive: Path, meta: dict, *, sha256: str | None = None, jobs: int = 4, attempts: int = 5,
-           progress: Progress | None = None, on_resume: Callable[[int, int], None] | None = None) -> dict:
+           progress: Progress | None = None, on_resume: Callable[[int, int], None] | None = None,
+           version_of: str | None = None) -> dict:
     """Upload one archive. Running it again after an interruption continues with the parts still missing.
+
+    With ``version_of``, the id of a listing, the archive becomes a new version of it and ``meta`` holds ``version``
+    and ``note``.
 
     ``meta`` holds the catalog fields (id, name, license, price, ...). Memory use is about
     ``jobs`` times the part size (128 MB by default).
     """
     size = archive.stat().st_size
     sha = sha256 or sha256_file(archive)
-    dataset_id = meta["id"]
+    base = f"/v1/admin/datasets/{version_of}/versions" if version_of else "/v1/datasets/uploads"
+    item = f"{base}/{meta['version'] if version_of else meta['id']}"
     body = {**meta, "format": detect_format(archive), "sha256": sha, "size_bytes": size}
-    status = _resumable(api, dataset_id, sha, size)
+    status = _resumable(api, item, sha, size)
     stored: dict[int, str] = {}
     if status is not None:
         part_size, count = status["part_size"], status["part_count"]
         stored = {p["part_number"]: p["etag"] for p in status["uploaded_parts"]}
         todo = [n for n in range(1, count + 1) if n not in stored]
         urls = {p["part_number"]: p["url"] for p in api.post(
-            f"/v1/datasets/uploads/{dataset_id}/parts", json={"part_numbers": todo})["parts"]} if todo else {}
+            f"{item}/parts", json={"part_numbers": todo})["parts"]} if todo else {}
         if on_resume:
             on_resume(len(stored), count)
     else:
-        info = api.post("/v1/datasets/uploads", json=body)
+        info = api.post(base, json=body)
         part_size, count = info["part_size"], info["part_count"]
         urls = {p["part_number"]: p["url"] for p in info["parts"]}
         todo = list(range(1, count + 1))
 
     def refresh(number: int) -> str:
-        return api.post(f"/v1/datasets/uploads/{dataset_id}/parts", json={"part_numbers": [number]})["parts"][0]["url"]
+        return api.post(f"{item}/parts", json={"part_numbers": [number]})["parts"][0]["url"]
 
     try:
         parts = uploads.upload_parts(archive, part_size, urls, stored=stored, jobs=jobs, attempts=attempts,
                                      refresh=refresh, progress=progress)
     except uploads.PartUploadError as exc:
         raise DatasetError(f"{exc}; run the command again to resume") from None
-    return api.post(f"/v1/datasets/uploads/{dataset_id}/complete", json={"parts": parts})
+    return api.post(f"{item}/complete", json={"parts": parts})
 
 
 @contextmanager

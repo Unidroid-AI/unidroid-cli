@@ -191,6 +191,11 @@ Teams and admins upload and price datasets in US dollars (`dataset upload --pric
 own uploads, until they are approved. `upload --hf-repo` publishes a free public sample to Hugging Face
 with your local token after you confirm; run `udcli dataset upload -h` for sampling options.
 
+Packs of 3D assets use the same commands: `udcli dataset list --type asset_pack`, then `info`, `buy` and `download`.
+A pack is uploaded with `--type asset_pack`. It is listed as "not for sale yet" until a super admin runs
+`udcli dataset sell ID`. A corrected archive goes up with `add-version` and reaches buyers, at no charge, with
+`publish-version`; `udcli dataset versions ID` shows them all.
+
 ## Development
 
 ```bash

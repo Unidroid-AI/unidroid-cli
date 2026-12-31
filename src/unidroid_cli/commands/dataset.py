@@ -50,6 +50,10 @@ FORMAT_HELP = "lerobot|rlds|hdf5|webdataset|other"
 # Paid data is sold under these terms (https://unidroid.ai/licenses/commercial). The open licenses let any buyer
 # publish the whole dataset for free.
 COMMERCIAL_LICENSE = "Unidroid-Commercial-1.0"
+COMMERCIAL_ASSET_LICENSE = "Unidroid-Commercial-Assets-1.0"  # the same for packs of 3D assets and scenes
+LICENSE_PAGES = {COMMERCIAL_LICENSE: "https://unidroid.ai/licenses/commercial",
+                 COMMERCIAL_ASSET_LICENSE: "https://unidroid.ai/licenses/commercial-assets"}
+TYPE_HELP = "dataset|asset_pack|scene_pack"
 OPEN_LICENSES = ("cc0-1.0", "cc-by-4.0", "cc-by-sa-4.0", "cc-by-nc-4.0", "cc-by-nc-sa-4.0", "mit", "apache-2.0", "odc-by")
 TASK_HELP = ("pick_place|stacking|sorting|packing|reorienting|insertion|assembly|open_close|pouring|cleaning|folding|"
              "pushing|tool_use|handover|locomotion|navigation")
@@ -60,7 +64,14 @@ def price_label(view: dict | None) -> str:
 
 
 def _price(d: dict) -> str:
-    return price_label(d.get("price"))
+    """A listing that is not for sale yet is not free, although it has no price."""
+    if d.get("for_sale", True):
+        return price_label(d.get("price"))
+    return "not for sale yet" + (f" ({price_label(d['price'])})" if amount(d.get("price")) else "")
+
+
+def _noun(d: dict) -> str:
+    return d.get("product_type", "dataset").replace("_", " ")
 
 
 def _access_line(d: dict) -> str:
@@ -120,15 +131,17 @@ def dataset_list(q: Optional[str] = typer.Option(None, "--search", "-s", help="t
                  modality: Optional[str] = None,
                  origin: Optional[str] = typer.Option(None, help="real|synthetic|hybrid"),
                  free: Optional[bool] = typer.Option(None, "--free/--paid", help="only free or only paid"),
+                 product_type: str = typer.Option("dataset", "--type", help=TYPE_HELP),
                  sort: str = typer.Option("new", help="new|popular|price_asc|price_desc|name"),
                  limit: int = typer.Option(24, min=1, max=100), offset: int = typer.Option(0, min=0),
                  as_json: bool = typer.Option(False, "--json")) -> None:
-    """List datasets on sale. No login needed."""
+    """List datasets on sale, or packs of 3D assets with ``--type asset_pack``. No login needed."""
     params = {k: v for k, v in {"q": q, "robot_type": robot_type, "robot": robot, "gripper": gripper,
                                 "task": task or None, "camera": camera or None, "modality": modality,
                                 "environment": environment or None, "action_space": action_space,
                                 "data_format": data_format, "license": license, "min_hours": min_hours,
                                 "origin": origin, "free": free, "sort": sort, "limit": limit,
+                                "product_type": None if product_type == "dataset" else product_type,
                                 "offset": offset}.items()
               if v is not None}
     page = api(require_key=False).get("/v1/datasets", params=params)
@@ -136,7 +149,7 @@ def dataset_list(q: Optional[str] = typer.Option(None, "--search", "-s", help="t
         return emit_json(page)
     table = Table("id", "name", "robot", "modality", "size", "price", "sold", "you")
     for d in page["items"]:
-        you = "owned" if d["purchased"] else "free" if amount(d.get("price")) == 0 else "-"
+        you = "owned" if d["purchased"] else "free" if d["access"]["free"] else "-"
         table.add_row(d["id"], escape(d["name"]), escape(d["robot"] or d["robot_type"] or "-"),
                       escape(d["modality"] or "-"), human_size(d["size_bytes"]), _price(d),
                       str(d["purchase_count"]), you)
@@ -155,6 +168,8 @@ def dataset_info(dataset_id: str, as_json: bool = typer.Option(False, "--json"))
     if d["description"]:
         console.print(d["description"], markup=False)
     console.print(f"  price: {_price(d)}   sold: {d['purchase_count']}", markup=False)
+    if d.get("product_type", "dataset") != "dataset":
+        console.print(f"  type: {_noun(d)}   version: {d['version']}", markup=False)
     console.print(f"  size: {human_size(d['size_bytes'])} (.{d['format']})   license: {d['license'] or '-'}",
                   markup=False)
     robot = " ".join(x for x in (d["robot"], d["robot_type"]) if x)
@@ -213,14 +228,15 @@ def dataset_buy(dataset_id: str, yes: bool = typer.Option(False, "--yes", "-y", 
     console.print(f"{escape(d['name'])} ({dataset_id}): [bold]{_price(d)}[/bold]   "
                   f"your balance: {money(bal.get('balance'))}")
     console.print(f"License: {d['license'] or '-'}"
-                  + (" (https://unidroid.ai/licenses/commercial)" if d["license"] == COMMERCIAL_LICENSE else ""),
+                  + (f" ({LICENSE_PAGES[d['license']]})" if d["license"] in LICENSE_PAGES else ""),
                   markup=False)
     if price > balance:
-        by_card = (f". Or pay by card: https://unidroid.ai/datasets/{dataset_id}"
+        folder = "datasets" if _noun(d) == "dataset" else "assets"
+        by_card = (f". Or pay by card: https://unidroid.ai/{folder}/{dataset_id}"
                    if (d.get("card") or {}).get("accepted") else "")
         raise DatasetError(f"not enough balance. Add funds: `udcli account deposit`{by_card}")
     if not yes:
-        typer.confirm("Buy this dataset?", abort=True)
+        typer.confirm(f"Buy this {_noun(d)}?", abort=True)
     done = client.post(f"/v1/datasets/{dataset_id}/purchase", json={"expected_price": price,
                                                                           "expected_license": d["license"]})
     console.print(f"[green]Bought[/green] {dataset_id}. Balance: {money(done.get('balance'))}")
@@ -231,11 +247,13 @@ def dataset_buy(dataset_id: str, yes: bool = typer.Option(False, "--yes", "-y", 
 def dataset_download(dataset_id: str,
                      out: Path = typer.Option(Path("."), "--out", "-o", help="folder to save into"),
                      extract: bool = typer.Option(False, "--extract", help="also unpack into <out>/<id>/"),
+                     version: Optional[str] = typer.Option(None, "--version", help="an earlier version, e.g. 1.0; "
+                                                                                   "default: the newest"),
                      force: bool = typer.Option(False, "--force", help="download again even if intact")) -> None:
     """Download a dataset you own (login required). Resumable and sha256-verified."""
     client = api()
     with _bytes_bar(dataset_id) as (progress, phase):
-        path = dataset.download(client, dataset_id, out, force=force, progress=progress, on_phase=phase)
+        path = dataset.download(client, dataset_id, out, force=force, progress=progress, on_phase=phase, version=version)
     console.print(f"[green]{dataset_id}[/green] -> {path} (sha256 verified)")
     if extract:
         folder = dataset.extract(path, out / dataset_id)
@@ -275,11 +293,16 @@ def _resolve_hf_write_token(explicit: str | None) -> str:
 def dataset_upload(
     source: Path = typer.Argument(..., help="a dataset folder, or a .zip / .tar / .tar.gz archive"),
     license: Optional[str] = typer.Option(
-        None, "--license", help=f"terms of use; default: {COMMERCIAL_LICENSE} for a paid dataset, CC-BY-4.0 for a free one"),
+        None, "--license", help=f"terms of use; default: {COMMERCIAL_LICENSE} for a paid dataset, CC-BY-4.0 for a free "
+                                f"one, {COMMERCIAL_ASSET_LICENSE} for a pack"),
+    product_type: str = typer.Option("dataset", "--type", help=TYPE_HELP),
+    for_sale: Optional[bool] = typer.Option(
+        None, "--for-sale/--not-for-sale", help="sell it once it is approved; default: yes for a dataset, no for a pack "
+                                                "(start later with `udcli dataset sell`)"),
     sample_license: Optional[str] = typer.Option(
         None, "--sample-license", help="terms of the public sample (--hf-repo); default: CC-BY-4.0 when the dataset "
                                        f"is under {COMMERCIAL_LICENSE}, else the dataset's license"),
-    price: str = typer.Option(..., "--price", help="price in US dollars, e.g. 12.50; 0 is free"),
+    price: str = typer.Option(..., "--price", help="price in US dollars, e.g. 12.50; 0 is free, or not decided for a pack"),
     dataset_id: Optional[str] = typer.Option(None, "--id", help="default: the folder or file name"),
     name: Optional[str] = typer.Option(None, "--name", help="display name; default: the id"),
     description: str = typer.Option("", "--description"),
@@ -327,7 +350,7 @@ def dataset_upload(
     confirm_rights: bool = typer.Option(False, "--confirm-rights", help="skip the rights question"),
     yes: bool = typer.Option(False, "--yes", "-y", help="also skip the question before the sample goes public"),
 ) -> None:
-    """Upload a dataset, optionally pushing an N-episode Hugging Face sample and attaching a thumbnail & clip.
+    """Upload a dataset or asset pack, optionally pushing an N-episode Hugging Face sample and attaching a thumbnail & clip.
 
     Run the same command again to resume an interrupted upload. A super admin's dataset goes on sale once it
     verifies; a team's or an admin's waits for a super admin to approve it.
@@ -337,7 +360,11 @@ def dataset_upload(
     if (hf_repo or auto_media) and not source.is_dir():
         raise DatasetError("--hf-repo and --auto-media require a dataset folder rather than a pre-built archive")
     price_base = price_to_micro_usd(price)
-    license = license or (COMMERCIAL_LICENSE if price_base else "CC-BY-4.0")
+    if product_type not in TYPE_HELP.split("|"):
+        raise DatasetError(f"--type must be one of {TYPE_HELP.replace('|', ', ')}")
+    is_pack = product_type != "dataset"
+    no_price = "not set" if is_pack else "free"
+    license = license or (COMMERCIAL_ASSET_LICENSE if is_pack else COMMERCIAL_LICENSE if price_base else "CC-BY-4.0")
     if price_base and license.lower() in OPEN_LICENSES:
         console.print(f"[yellow]Under {license} any buyer may publish this paid dataset for free. "
                       f"{COMMERCIAL_LICENSE} does not allow that.[/yellow]")
@@ -468,6 +495,11 @@ def dataset_upload(
             "price": price_base,
             "rights_confirmed": True,
         }
+        # Sent only when they matter, so this version still works with an older server.
+        if is_pack:
+            meta["product_type"] = product_type
+        if for_sale is not None:
+            meta["for_sale"] = for_sale
 
         with _count_bar("packaging dataset folder") as pack_bar:
             with dataset.prepared_archive(
@@ -477,7 +509,7 @@ def dataset_upload(
                     console.print(f"Reusing staged archive {prep.path.name}")
                 console.print(
                     f"Uploading {dataset_id}: {human_size(prep.path.stat().st_size)}, "
-                    f"price {'free' if not price_base else f'${price_base / 1_000_000:,.2f}'}"
+                    f"price {no_price if not price_base else f'${price_base / 1_000_000:,.2f}'}"
                 )
                 with _count_bar("uploading archive parts") as upload_bar:
                     result = dataset.upload(
@@ -544,6 +576,8 @@ def _print_outcome(d: dict) -> None:
     colour = "green" if status in ("approved", "pending_approval", "verifying") else "red"
     console.print(f"[{colour}]{d['id']}: {status}[/{colour}] ({STATE_HELP.get(status, status)})"
                   + (f": {escape(d['review_note'])}" if d.get("review_note") and status != "approved" else ""))
+    if status == "approved" and not d.get("for_sale", True):
+        console.print(f"It is listed, but nobody can buy it yet. Set a price, then: udcli dataset sell {d['id']}")
     if status == "verifying":
         console.print("Check on it with `udcli dataset uploads`.")
 
@@ -575,6 +609,76 @@ def dataset_set_price(dataset_id: str, price: str = typer.Argument(..., help="pr
     client = api()
     d = client.put(f"/v1/datasets/{dataset_id}/price", json={"price": price_to_micro_usd(price)})
     console.print(f"{d['id']}: {_price(d)}")
+
+
+@app.command("sell")
+def dataset_sell(dataset_id: str, yes: bool = YES) -> None:
+    """Start selling a listing at its current price (super admin only)."""
+    client = api()
+    d = client.get(f"/v1/datasets/{dataset_id}")
+    confirm(f"Sell {dataset_id} at {price_label(d.get('price'))} under {d['license']}, from now on?", yes)
+    d = client.request("PUT", f"/v1/admin/datasets/{dataset_id}/sale", json={"for_sale": True})
+    console.print(f"[green]{d['id']} is for sale[/green] at {_price(d)}")
+
+
+@app.command("stop-selling")
+def dataset_stop_selling(dataset_id: str, yes: bool = YES) -> None:
+    """Stop selling. The page stays up as "not for sale yet" and buyers keep their access (super admin only)."""
+    confirm(f"Stop selling {dataset_id}?", yes)
+    api().request("PUT", f"/v1/admin/datasets/{dataset_id}/sale", json={"for_sale": False})
+    console.print(f"{dataset_id} is no longer for sale. Buyers keep their access.")
+
+
+@app.command("versions")
+def dataset_versions(dataset_id: str, as_json: bool = typer.Option(False, "--json")) -> None:
+    """The versions of a dataset or pack, newest first. Get one with `udcli dataset download ID --version`."""
+    client = api(require_key=False)
+    rows = client.get(f"/v1/datasets/{dataset_id}/versions")
+    if not rows:  # never updated: the listing itself is the only version
+        d = client.get(f"/v1/datasets/{dataset_id}")
+        rows = [{"version": d["version"], "current": True, "size_bytes": d["size_bytes"], "sha256": d["sha256"],
+                 "format": d["format"], "published_at": d["created_at"], "note": ""}]
+    if as_json:
+        return emit_json(rows)
+    table = Table("version", "size", "published", "what changed")
+    for v in rows:
+        table.add_row(v["version"] + (" (current)" if v["current"] else ""), human_size(v["size_bytes"]),
+                      local_time(v["published_at"]), escape(v["note"] or "-"))
+    console.print(table)
+
+
+@app.command("add-version")
+def dataset_add_version(dataset_id: str, archive: Path = typer.Argument(..., help="the new .zip, .tar or .tar.gz"),
+                        version: str = typer.Option(..., "--version", help="e.g. 1.1"),
+                        note: str = typer.Option("", "--note", help="what changed; buyers read it"),
+                        jobs: int = typer.Option(4, "--jobs", min=1, max=16, help="parallel part uploads")) -> None:
+    """Upload a corrected or extended archive of a listing (admin). Buyers get it once it is published.
+
+    Run the same command again to resume an interrupted upload."""
+    if not archive.is_file():
+        raise DatasetError(f"{archive} is not a file")
+    client = api()
+    with _count_bar("uploading archive parts") as bar:
+        v = dataset.upload(client, archive, {"version": version, "note": note}, jobs=jobs, progress=bar,
+                           version_of=dataset_id,
+                           on_resume=lambda have, total: console.print(f"Resuming: {have}/{total} parts already stored"))
+    if v["status"] == "invalid":
+        raise DatasetError(f"version {version} failed verification: {v['problem']}")
+    console.print(f"[green]{dataset_id} {version}: {v['status']}[/green]")
+    if v["status"] == "verifying":
+        console.print("The server is checking the archive. That can take a few minutes.")
+    console.print(f"Give it to buyers with: udcli dataset publish-version {dataset_id} {version}")
+
+
+@app.command("publish-version")
+def dataset_publish_version(dataset_id: str, version: str,
+                            quiet: bool = typer.Option(False, "--quiet", help="do not email the buyers"),
+                            yes: bool = YES) -> None:
+    """Make an uploaded version the one that buyers download, at no charge (super admin only)."""
+    confirm(f"Publish version {version} of {dataset_id}" + ("?" if quiet else " and email its buyers?"), yes)
+    done = api().post(f"/v1/admin/datasets/{dataset_id}/versions/{version}/publish", json={"tell_buyers": not quiet})
+    console.print(f"[green]{dataset_id} is now version {done['dataset']['version']}[/green]. "
+                  f"Buyers told by email: {done['buyers_told']}")
 
 
 @app.command("edit")

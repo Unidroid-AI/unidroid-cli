@@ -12,7 +12,7 @@ import pytest
 pytest.importorskip("unidroid_backend")
 pytest.importorskip("sr25519")
 
-from test_backend_e2e import ADMIN, api_key, backend, run, signup  # noqa: E402, F401
+from test_backend_e2e import ADMIN, api_key, backend, credit_usd, run, signup  # noqa: E402, F401
 
 from unidroid_cli import cli, dataset  # noqa: E402
 
@@ -226,6 +226,9 @@ def test_extract_refuses_paths_outside_the_target(tmp_path: Path):
         item.size = 2
         tar.addfile(item, io.BytesIO(b"ok"))
     assert (dataset.extract(good, tmp_path / "fine") / "a" / "b.txt").read_text() == "ok"
+    # an archive that brings its own folder is not put into a second one of the same name
+    assert dataset.extract(good, tmp_path / "x" / "a") == tmp_path / "x" / "a"
+    assert (tmp_path / "x" / "a" / "b.txt").read_text() == "ok"
 
 
 def test_detect_format():
@@ -495,3 +498,51 @@ def test_paid_datasets_default_to_the_commercial_license(backend, tmp_path: Path
     assert "any buyer may publish this paid dataset" in " ".join(out.split())
     run("dataset", "upload", str(folder), "--id", "free-set", "--price", "0", "--confirm-rights")
     assert client.get("/v1/datasets/free-set").json()["license"] == "CC-BY-4.0"
+
+
+def test_an_asset_pack_from_upload_to_a_new_version(backend, tmp_path: Path):
+    client, *_ = backend
+    root, buyer = signup(client, ADMIN), signup(client, "buyer@x.test")
+    first, second = tmp_path / "kitchen-assets.zip", tmp_path / "next.zip"
+    dataset.build_archive(make_folder(tmp_path / "a"), first)
+    (tmp_path / "a" / "CHANGES.md").write_text("Fixed the kettle.")
+    dataset.build_archive(tmp_path / "a", second)
+
+    login_as(client, root["token"])
+    out = run("dataset", "upload", str(first), "--type", "asset_pack", "--price", "0", "--info", "objects=3",
+              "--confirm-rights")
+    assert "kitchen-assets: approved" in out.output and "nobody can buy it yet" in out.output
+    assert "kitchen-assets" not in run("dataset", "list").output
+    listed = run("dataset", "list", "--type", "asset_pack").output
+    assert "kitchen-assets" in listed and "not for sale yet" in listed and "free" not in listed
+    assert "price above 0" in failure(run("dataset", "sell", "kitchen-assets", "-y", ok=False))
+    run("dataset", "set-price", "kitchen-assets", "2")
+
+    credit_usd(buyer["user"]["id"], 5 * USD, "test-funds:pack-buyer")
+    login_as(client, buyer["token"])
+    assert "not for sale yet" in failure(run("dataset", "buy", "kitchen-assets", "-y", ok=False))
+    assert "not for sale yet" in failure(run("dataset", "download", "kitchen-assets", "-o", str(tmp_path), ok=False))
+    login_as(client, root["token"])
+    assert "is for sale" in run("dataset", "sell", "kitchen-assets", "-y").output
+
+    login_as(client, buyer["token"])
+    out = run("dataset", "buy", "kitchen-assets", "-y").output
+    assert "Bought" in out and "licenses/commercial-assets" in out
+    got = tmp_path / "got"
+    run("dataset", "download", "kitchen-assets", "-o", str(got))
+    assert (got / "kitchen-assets.zip").read_bytes() == first.read_bytes()
+    assert "1.0 (current)" in run("dataset", "versions", "kitchen-assets").output
+
+    login_as(client, root["token"])
+    out = run("dataset", "add-version", "kitchen-assets", str(second), "--version", "1.1", "--note", "Fixed the kettle.")
+    assert "1.1: ready" in out.output
+    assert "told by email: 1" in run("dataset", "publish-version", "kitchen-assets", "1.1", "-y").output
+    run("dataset", "stop-selling", "kitchen-assets", "-y")
+
+    login_as(client, buyer["token"])
+    run("dataset", "download", "kitchen-assets", "-o", str(got), "--extract")
+    assert (got / "kitchen-assets-1.1.zip").read_bytes() == second.read_bytes()
+    assert (got / "kitchen-assets" / "CHANGES.md").read_text() == "Fixed the kettle."
+    run("dataset", "download", "kitchen-assets", "-o", str(tmp_path / "old"), "--version", "1.0")
+    assert (tmp_path / "old" / "kitchen-assets.zip").read_bytes() == first.read_bytes()
+    assert "Fixed the kettle." in run("dataset", "versions", "kitchen-assets").output

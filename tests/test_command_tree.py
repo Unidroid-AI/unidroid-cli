@@ -15,7 +15,8 @@ GROUPS = {
     "submission": {"init", "hash", "push", "check", "submit", "resume", "list", "show"},
     "bench": {"list", "info", "download", "upload", "check", "link", "link-local", "verify", "status", "cache"},
     "dataset": {"list", "info", "mine", "buy", "download", "upload", "media", "uploads", "discard", "set-price", "edit",
-                "pending", "approve", "reject", "archive", "restore"},
+                "pending", "approve", "reject", "archive", "restore", "sell", "stop-selling", "versions", "add-version",
+                "publish-version"},
     "validator": {"pending", "fetch"},
 }
 
